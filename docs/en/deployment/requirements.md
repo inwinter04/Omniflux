@@ -32,3 +32,12 @@ Deploy Omniflux within a private VPC behind a reverse proxy:
 - **Reverse Proxy**: Handles TLS termination and disables buffering (`proxy_buffering off`) for Server-Sent Events (SSE).
 - **Single Binary**: Each instance serves both `/v1/*` data plane and `/admin/` console, simplifying horizontal scaling.
 - **At-Rest Encryption**: Upstream API keys are encrypted with AES-256-GCM before writing to PostgreSQL.
+
+## Multi-Replica Consistency Requirements
+
+Omniflux supports two or more nodes sharing the same PostgreSQL and Redis. These backing services must remain reachable and shared; do not shard them per node:
+
+- **Provider configuration reload**: Configuration writes atomically increment `config_state.version` and publish PostgreSQL `LISTEN/NOTIFY`; each replica also polls every 5 seconds as a fallback.
+- **Maintenance leases**: Proxy probing, account probing, background maintenance, and FX auto-sync use PostgreSQL advisory locks. Only one replica performs the global write or external API call for a cycle, while each replica still refreshes its own metrics.
+- **Proxy switching**: Active-proxy switches for one provider serialize through a transaction-scoped advisory lock and expected-source check. Concurrent switches produce only one `proxy_failover_events` row and atomically bump the config version in the same transaction.
+- **Distributed circuit breaking**: Candidate breaker state lives in Redis hashes. Lua scripts atomically maintain failure counts, cooldown transitions, and `half_open_max_calls` probes. If Redis is briefly unavailable, an instance falls back to an equivalent local state machine and exposes a fallback metric; new calls return to shared state after Redis recovers.

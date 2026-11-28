@@ -75,6 +75,7 @@ func buildBudgetQuotaResponse(windows []budgetScopeRow, usage quotaUsage30d) (cl
 		row            budgetScopeRow
 		limit          float64
 		spent          float64
+		reserved       float64
 		remaining      float64
 		remainingRatio float64
 		precedence     int
@@ -84,14 +85,17 @@ func buildBudgetQuotaResponse(windows []budgetScopeRow, usage quotaUsage30d) (cl
 	for _, w := range windows {
 		limit, errL := strconv.ParseFloat(strings.TrimSpace(w.LimitAmount), 64)
 		spent, errS := strconv.ParseFloat(strings.TrimSpace(w.SpentAmount), 64)
-		if errL != nil || errS != nil || limit <= 0 {
+		reserved, errR := strconv.ParseFloat(strings.TrimSpace(w.ReservedAmount), 64)
+		if errL != nil || errS != nil || errR != nil || limit <= 0 {
 			continue
 		}
-		rem := math.Max(0, limit-spent)
+		used := spent + reserved
+		rem := math.Max(0, limit-used)
 		parsed = append(parsed, parsedWindow{
 			row:            w,
 			limit:          limit,
-			spent:          spent,
+			spent:          used,
+			reserved:       reserved,
 			remaining:      rem,
 			remainingRatio: rem / limit,
 			precedence:     budgetScopePrecedence(w.ScopeType),

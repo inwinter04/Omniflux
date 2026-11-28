@@ -32,3 +32,12 @@ Omniflux 核心数据面采用纯 Go 语言编写，内存占用极低且并发�
 - **反向代理层**：负责终结 HTTPS/TLS 证书、配置 HTTP/2 支持，并对长链接 Server-Sent Events (SSE) 开启流式直通（禁用 `proxy_buffering`）；
 - **数据面与管理台统一**：Omniflux 单个二进制文件同时承载 `/v1/*` 数据面和 `/admin/` 管理台，简化多实例水平扩缩容；
 - **凭据静态加密**：所有写入数据库的上游 Key 均由应用层 AES-256-GCM 加密，即使数据库备份泄露亦不会导致真实 Provider 密钥外溢。
+
+## 多副本一致性要求
+
+Omniflux 支持两个或更多节点共享同一 PostgreSQL 与 Redis。多副本部署必须保证以下组件可达且不按节点拆分：
+
+- **Provider 配置热更新**：配置写入时原子递增 `config_state.version` 并通过 PostgreSQL `LISTEN/NOTIFY` 通知所有副本；每个副本另有 5 秒轮询兜底，通知丢失时也会收敛。
+- **巡检与维护互斥**：代理巡检、账号巡检、后台维护和汇率自动同步使用 PostgreSQL advisory lock 租约。同一周期内只有一个实例执行全局写入或外部 API 调用，本实例健康指标仍按本机刷新。
+- **代理切换防脑裂**：同一 Provider 的活跃代理切换使用事务级 advisory lock 与预期来源校验；并发切换只提交一条 `proxy_failover_events` 事件，切换结果同事务递增配置版本。
+- **分布式熔断**：候选熔断状态保存在 Redis Hash 中，失败计数、冷却切换和 `half_open_max_calls` 半开名额由 Lua 原子操作维护。Redis 短暂不可用时，实例回退到本机等价状态机并暴露 fallback 指标；Redis 恢复后新调用继续使用共享状态。

@@ -16,6 +16,7 @@ Omniflux follows 12-Factor principles, configuring all runtime behavior through 
 | `OMNIFLUX_REDIS_ADDR` | No | `localhost:6379` | Redis host:port connection string |
 | `OMNIFLUX_RATE_LIMIT_PER_MIN`| No | `60` | Global default requests/minute rate limit per API key |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`| No | - | OpenTelemetry OTLP collector endpoint |
+| `OMNIFLUX_BUDGET_FAIL_OPEN` | No | `false` | Policy for budget database failures: `false` by default fails closed with 503 `budget_unavailable`; only an explicit `true` logs a warning and allows the request |
 
 ## Secret Generation Examples
 

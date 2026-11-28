@@ -258,9 +258,6 @@ func (d Deps) resolveServiceAndRoute(w http.ResponseWriter, r *http.Request, key
 		writeProtocolError(w, r, http.StatusForbidden, "model_access_denied", "The current project is not allowed to invoke this model service.")
 		return resolvedService{}, RouteDecision{}, false
 	}
-	if !d.checkBudgets(w, r, keyCtx) {
-		return resolvedService{}, RouteDecision{}, false
-	}
 
 	if svc.Policy.SessionAffinity.Enabled && reqCtx.SessionKey != "" {
 		reqCtx.PreferredCandidateID = d.Affinity().Get(r.Context(), svc.ID.String(), reqCtx.SessionKey)
@@ -369,6 +366,7 @@ func (d Deps) executeResponsesNonStreamChain(ctx context.Context, svc resolvedSe
 	attempts := make([]AttemptRecord, 0, len(chain))
 	skipAccounts := make(map[string]bool)
 	var lastErr *schemas.BifrostError
+	sawCircuitDenial := false
 
 	for _, cand := range chain {
 		if ctx.Err() != nil {
@@ -392,6 +390,20 @@ func (d Deps) executeResponsesNonStreamChain(ctx context.Context, svc resolvedSe
 
 		maxRetries := rp.MaxRetriesPerCandidate
 		for retryIdx := 0; retryIdx <= maxRetries; retryIdx++ {
+			// 每次真实上游调用前抢占熔断许可；半开满员时明确记录并换下一个候选。
+			allowed, isHalfOpen, halfOpen := acquireHalfOpenAttempt(ctx, d.Breaker(), cand.ID, cb)
+			if !allowed {
+				sawCircuitDenial = true
+				outcome := "circuit_open"
+				if isHalfOpen {
+					outcome = "circuit_half_open_saturated"
+				}
+				attempts = append(attempts, AttemptRecord{
+					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
+					RetryCount: retryIdx, Outcome: outcome,
+				})
+				break
+			}
 			attemptStart := time.Now()
 			attemptCtx, cancelAttempt := context.WithTimeout(ctx, perTimeout)
 			bctx := schemas.NewBifrostContext(attemptCtx, time.Now().Add(perTimeout))
@@ -416,6 +428,7 @@ func (d Deps) executeResponsesNonStreamChain(ctx context.Context, svc resolvedSe
 			attemptMS := int(time.Since(attemptStart).Milliseconds())
 
 			if bifrostErr == nil && resp != nil {
+				halfOpen.consume()
 				d.Breaker().RecordSuccess(ctx, cand.ID)
 				attempts = append(attempts, AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
@@ -437,6 +450,11 @@ func (d Deps) executeResponsesNonStreamChain(ctx context.Context, svc resolvedSe
 				d.OnTransportError(logicalProviderName(cand.Provider))
 			}
 			action := ClassifyAttemptOutcome(statusCode, errCode, errType, rp)
+			if action.TripBreaker {
+				halfOpen.consume()
+			} else {
+				halfOpen.release(ctx)
+			}
 			d.Breaker().RecordFailure(ctx, cand.ID, statusCode, errCode, errType, rp, cb)
 
 			if action.ShouldRetry && retryIdx < maxRetries && ctx.Err() == nil {
@@ -466,6 +484,9 @@ func (d Deps) executeResponsesNonStreamChain(ctx context.Context, svc resolvedSe
 		}
 	}
 
+	if lastErr == nil && sawCircuitDenial {
+		lastErr = circuitBreakerUnavailableError()
+	}
 	if lastErr == nil {
 		lastErr = &schemas.BifrostError{
 			StatusCode: intPtr(http.StatusBadGateway),
@@ -652,6 +673,7 @@ type responsesStreamWinner struct {
 	Ctx       context.Context
 	Cancel    context.CancelFunc
 	Attempts  []AttemptRecord
+	HalfOpen  halfOpenAttempt
 }
 
 func (d Deps) openResponsesStreamWinner(r *http.Request, svc resolvedService, decision RouteDecision,
@@ -674,7 +696,9 @@ func (d Deps) openResponsesStreamWinner(r *http.Request, svc resolvedService, de
 
 	attempts = make([]AttemptRecord, 0, len(decision.Chain))
 	skipAccounts := make(map[string]bool)
-	recordTTFT := func(cand candidate, attemptMS, retryIdx int) bool {
+	sawCircuitDenial := false
+	var winnerGuard halfOpenAttempt
+	recordTTFT := func(cand candidate, attemptMS, retryIdx int, guard halfOpenAttempt) bool {
 		lastTTFT = true
 		lastErr = &schemas.BifrostError{
 			StatusCode: intPtr(http.StatusGatewayTimeout),
@@ -682,6 +706,7 @@ func (d Deps) openResponsesStreamWinner(r *http.Request, svc resolvedService, de
 			Error:      &schemas.ErrorField{Code: stringPtr("ttft_timeout"), Message: "Upstream did not return the first token within first_token_timeout_ms."},
 		}
 		action := ClassifyAttemptOutcome(http.StatusGatewayTimeout, "ttft_timeout", "first_token_timeout", rp)
+		guard.consume()
 		d.Breaker().RecordFailure(r.Context(), cand.ID, http.StatusGatewayTimeout, "ttft_timeout", "first_token_timeout", rp, cb)
 		attempts = append(attempts, AttemptRecord{
 			CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
@@ -724,6 +749,20 @@ candidateLoop:
 
 		maxRetries := rp.MaxRetriesPerCandidate
 		for retryIdx := 0; retryIdx <= maxRetries; retryIdx++ {
+			// 每次真实上游调用前抢占熔断许可；半开满员时明确记录并换下一个候选。
+			allowed, isHalfOpen, halfOpen := acquireHalfOpenAttempt(r.Context(), d.Breaker(), cand.ID, cb)
+			if !allowed {
+				sawCircuitDenial = true
+				outcome := "circuit_open"
+				if isHalfOpen {
+					outcome = "circuit_half_open_saturated"
+				}
+				attempts = append(attempts, AttemptRecord{
+					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
+					RetryCount: retryIdx, Outcome: outcome,
+				})
+				break
+			}
 			attemptStart := time.Now()
 			// Stream connections use cancellation + idle timeouts rather than a short whole-request deadline
 			// so long reasoning or generation turns never terminate mid-response at ProviderTimeoutMS.
@@ -753,11 +792,12 @@ candidateLoop:
 				ctrl.cancel()
 				attemptMS := int(time.Since(attemptStart).Milliseconds())
 				if r.Context().Err() != nil {
+					halfOpen.release(r.Context())
 					clientAborted = true
 					break candidateLoop
 				}
 				if wasTTFT {
-					if !recordTTFT(cand, attemptMS, retryIdx) {
+					if !recordTTFT(cand, attemptMS, retryIdx, halfOpen) {
 						break candidateLoop
 					}
 					break
@@ -767,6 +807,11 @@ candidateLoop:
 					d.OnTransportError(logicalProviderName(cand.Provider))
 				}
 				action := ClassifyAttemptOutcome(statusCode, errCode, errType, rp)
+				if action.TripBreaker {
+					halfOpen.consume()
+				} else {
+					halfOpen.release(r.Context())
+				}
 				d.Breaker().RecordFailure(r.Context(), cand.ID, statusCode, errCode, errType, rp, cb)
 				lastErr = bifrostErr
 				lastTTFT = false
@@ -832,13 +877,14 @@ candidateLoop:
 			attemptMS := int(time.Since(attemptStart).Milliseconds())
 
 			if r.Context().Err() != nil {
+				halfOpen.release(r.Context())
 				ctrl.cancel()
 				clientAborted = true
 				break candidateLoop
 			}
 			if wasTTFT {
 				ctrl.cancel()
-				if !recordTTFT(cand, attemptMS, retryIdx) {
+				if !recordTTFT(cand, attemptMS, retryIdx, halfOpen) {
 					break candidateLoop
 				}
 				break
@@ -852,6 +898,11 @@ candidateLoop:
 					d.OnTransportError(logicalProviderName(cand.Provider))
 				}
 				action := ClassifyAttemptOutcome(statusCode, errCode, errType, rp)
+				if action.TripBreaker {
+					halfOpen.consume()
+				} else {
+					halfOpen.release(r.Context())
+				}
 				d.Breaker().RecordFailure(r.Context(), cand.ID, statusCode, errCode, errType, rp, cb)
 				attempts = append(attempts, AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
@@ -875,6 +926,7 @@ candidateLoop:
 					Type:       stringPtr("upstream_error"),
 					Error:      &schemas.ErrorField{Message: "Upstream stream closed before producing content."},
 				}
+				halfOpen.consume()
 				d.Breaker().RecordFailure(r.Context(), cand.ID, http.StatusBadGateway, "", "upstream_error", rp, cb)
 				attempts = append(attempts, AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
@@ -887,6 +939,7 @@ candidateLoop:
 				break
 			}
 
+			winnerGuard = halfOpen
 			return &responsesStreamWinner{
 				Candidate: cand,
 				Stream:    stream,
@@ -895,10 +948,14 @@ candidateLoop:
 				Ctx:       ctrl.ctx,
 				Cancel:    ctrl.cancel,
 				Attempts:  attempts,
+				HalfOpen:  winnerGuard,
 			}, attempts, nil, false, false
 		}
 	}
 
+	if lastErr == nil && sawCircuitDenial {
+		lastErr = circuitBreakerUnavailableError()
+	}
 	if lastErr == nil {
 		lastErr = &schemas.BifrostError{
 			StatusCode: intPtr(http.StatusBadGateway),
@@ -948,7 +1005,7 @@ func (d Deps) handleResponsesStreamPreCommitFailure(r *http.Request, w http.Resp
 	keyCtx apiKeyContext, decision RouteDecision, attempts []AttemptRecord, lastErr *schemas.BifrostError,
 	lastTTFT bool, clientAborted bool, start time.Time, protocol string) {
 	if clientAborted {
-		d.recordStreamInterruptedWithProtocol(r.Context(), requestID, candidate{}, attempts, start, nil, usageSnapshot{}, protocol)
+		d.recordStreamInterruptedWithProtocol(r.Context(), &keyCtx, requestID, candidate{}, attempts, start, nil, usageSnapshot{}, protocol)
 		return
 	}
 	if lastTTFT {
@@ -962,9 +1019,14 @@ func (d Deps) handleResponsesStreamPreCommitFailure(r *http.Request, w http.Resp
 	writeProtocolBifrostError(w, r, lastErr)
 }
 
-func (d Deps) recordStreamInterruptedWithProtocol(ctx context.Context, requestID uuid.UUID, winningCand candidate,
-	attempts []AttemptRecord, start time.Time, firstTokenMS *int, snapshot usageSnapshot, protocol string) {
+func (d Deps) recordStreamInterruptedWithProtocol(ctx context.Context, keyCtx *apiKeyContext, requestID uuid.UUID,
+	winningCand candidate, attempts []AttemptRecord, start time.Time, firstTokenMS *int,
+	snapshot usageSnapshot, protocol string) {
 	total := int(time.Since(start).Milliseconds())
+	cost := 0.0
+	if snapshot.hasTokens() && winningCand.ID != "" {
+		cost = winningCand.costForUsage(snapshot)
+	}
 	store := usageStore{pool: d.Pool, fxRates: d.fxRatesSnapshot()}
 	if err := store.finalize(context.WithoutCancel(ctx), requestID, finalUsage{
 		State:               "interrupted",
@@ -979,12 +1041,21 @@ func (d Deps) recordStreamInterruptedWithProtocol(ctx context.Context, requestID
 		CacheCreationTokens: snapshot.CacheCreationTokens,
 		ReasoningTokens:     snapshot.ReasoningTokens,
 		Protocol:            protocol,
+		Cost:                cost,
 		Currency:            currencyOf(winningCand),
 		UsageSource:         stringPtrNil("computed", snapshot.hasTokens()),
 		AttemptTrail:        attemptTrailFromRecords(attempts),
 	}); err != nil {
 		d.Logger.Warn("finalize interrupted responses usage failed", "request_id", requestID, "error", err)
 	}
+	if keyCtx == nil {
+		return
+	}
+	if cost > 0 {
+		d.settleBudget(context.WithoutCancel(ctx), *keyCtx, requestID, cost, currencyOf(winningCand))
+		return
+	}
+	d.releaseBudget(context.WithoutCancel(ctx), requestID)
 }
 
 var extraFieldsKeyPattern = []byte(`"extra_fields"`)

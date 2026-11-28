@@ -146,9 +146,14 @@ const expiringBudgets = computed(() =>
   list.value.filter(row => isActiveWindow(row) && remainingDays(row) >= 0 && remainingDays(row) <= 7)
 );
 
+// 预算硬上限按已结算金额 + 在途预占计算;近上限统计与进度条使用同一口径。
+function usedWithReserved(row: Api.Management.Budget) {
+  return Number(row.spent_amount) + Number(row.reserved_amount);
+}
+
 const nearLimitBudgets = computed(() =>
   list.value.filter(
-    row => !row.exceeded && Number(row.limit_amount) > 0 && Number(row.spent_amount) / Number(row.limit_amount) >= 0.8
+    row => !row.exceeded && Number(row.limit_amount) > 0 && usedWithReserved(row) / Number(row.limit_amount) >= 0.8
   )
 );
 
@@ -247,8 +252,8 @@ const columns = computed<DataTableColumns<Api.Management.Budget>>(() => [
     width: 150,
     render(row) {
       const limit = Number(row.limit_amount);
-      const spent = Number(row.spent_amount);
-      const percentage = limit > 0 ? Math.min(100, Math.round((spent / limit) * 100)) : 0;
+      const used = usedWithReserved(row);
+      const percentage = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
       return h('div', { class: 'w-140px' }, [
         h(NProgress, {
           type: 'line',
@@ -270,6 +275,25 @@ const columns = computed<DataTableColumns<Api.Management.Budget>>(() => [
         NTag,
         { type, size: 'small', round: true },
         { default: () => `${row.currency} ${formatAmount(row.spent_amount)}` }
+      );
+    }
+  },
+  {
+    title: $t('business.reservedAmount'),
+    key: 'reserved_amount',
+    width: 130,
+    render: row => `${row.currency} ${formatAmount(row.reserved_amount)}`
+  },
+  {
+    title: $t('business.remainingAmount'),
+    key: 'remaining_amount',
+    width: 130,
+    render(row) {
+      const type = row.exceeded ? 'error' : 'default';
+      return h(
+        NTag,
+        { type, size: 'small', round: true },
+        { default: () => `${row.currency} ${formatAmount(row.remaining_amount)}` }
       );
     }
   },
@@ -503,7 +527,7 @@ onMounted(async () => {
           {{ $t('business.budgetFilterCount', { count: filteredBudgets.length, total: list.length }) }}
         </NText>
       </NSpace>
-      <NDataTable :columns="columns" :data="filteredBudgets" :loading="loading" :bordered="false" :scroll-x="1100" />
+      <NDataTable :columns="columns" :data="filteredBudgets" :loading="loading" :bordered="false" :scroll-x="1350" />
     </NCard>
 
     <NModal v-model:show="showCreate" preset="card" :title="$t('business.create-budget')" class="w-560px">

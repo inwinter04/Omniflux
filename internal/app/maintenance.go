@@ -1,13 +1,21 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
+	"maps"
+	"math/big"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/inwinter04/omniflux/internal/infra"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -46,9 +54,130 @@ func StartMaintenance(ctx context.Context, logger *slog.Logger, pool *pgxpool.Po
 }
 
 func runOnce(ctx context.Context, logger *slog.Logger, pool *pgxpool.Pool, knownAccounts map[string]bool) {
-	reconcilePending(ctx, logger, pool)
+	// 对账和清理是全局数据操作，必须跨副本互斥；指标刷新是本机视图，每个副本仍各自执行。
+	acquired, err := infra.TryWithAdvisoryLock(ctx, pool, "app:maintenance", func(leaseCtx context.Context) error {
+		reconcilePending(leaseCtx, logger, pool)
+		if _, err := ReconcileStaleBudgetReservations(leaseCtx, logger, pool, time.Hour); err != nil {
+			logger.Warn("reconcile stale budget reservations failed", "error", err)
+		}
+		pruneHealthHistory(leaseCtx, logger, pool)
+		return nil
+	})
+	if err != nil {
+		logger.Warn("maintenance lease round failed", "error", err)
+	} else if !acquired {
+		logger.Debug("maintenance round skipped; another replica owns lease")
+	}
 	refreshProviderHealth(ctx, logger, pool, knownAccounts)
-	pruneHealthHistory(ctx, logger, pool)
+}
+
+// ReconcileStaleBudgetReservations 释放进程崩溃后遗留的超期预占,避免长期占用预算。
+// 返回值是本次释放的 reservation 行数。跨表锁序与请求路径保持一致。
+func ReconcileStaleBudgetReservations(ctx context.Context, logger *slog.Logger, pool *pgxpool.Pool,
+	olderThan time.Duration) (int64, error) {
+	var count int64
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		// 第一阶段按稳定 id 顺序一次性锁定全部受影响窗口,并记录锁定窗口集合。
+		rows, err := tx.Query(ctx, `
+			SELECT id
+			FROM budget_windows
+			WHERE id IN (
+				SELECT budget_window_id
+				FROM budget_reservations
+				WHERE state = 'reserved' AND created_at < now() - $1::interval
+			)
+			ORDER BY id ASC
+			FOR UPDATE
+		`, olderThan)
+		if err != nil {
+			return err
+		}
+		lockedWindowIDs := make([]uuid.UUID, 0)
+		for rows.Next() {
+			var windowID uuid.UUID
+			if err := rows.Scan(&windowID); err != nil {
+				rows.Close()
+				return err
+			}
+			lockedWindowIDs = append(lockedWindowIDs, windowID)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		if len(lockedWindowIDs) == 0 {
+			return nil
+		}
+
+		// 第二阶段仅锁定已持有窗口锁集合内的超期 reservation 行,防止锁序反转。
+		rows, err = tx.Query(ctx, `
+			SELECT id, budget_window_id, estimated_amount::text
+			FROM budget_reservations
+			WHERE state = 'reserved'
+			  AND created_at < now() - $1::interval
+			  AND budget_window_id = ANY($2)
+			ORDER BY budget_window_id ASC, id ASC
+			FOR UPDATE
+		`, olderThan, lockedWindowIDs)
+		if err != nil {
+			return err
+		}
+		releases := map[uuid.UUID]string{}
+		for rows.Next() {
+			var id, windowID uuid.UUID
+			var estimated string
+			if err := rows.Scan(&id, &windowID, &estimated); err != nil {
+				rows.Close()
+				return err
+			}
+			value, ok := new(big.Rat).SetString(estimated)
+			if !ok {
+				rows.Close()
+				return fmt.Errorf("invalid reservation amount %q", estimated)
+			}
+			if current, ok := releases[windowID]; ok {
+				currentN, _ := new(big.Rat).SetString(current)
+				value.Add(currentN, value)
+			}
+			releases[windowID] = value.FloatString(8)
+			count++
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+
+		// rows 完全关闭后更新;锁定集合在事务内保持不变。
+		for _, windowID := range slices.SortedFunc(maps.Keys(releases), func(a, b uuid.UUID) int {
+			return bytes.Compare(a[:], b[:])
+		}) {
+			if _, err := tx.Exec(ctx, `
+				UPDATE budget_reservations
+				SET state = 'released', final_amount = 0, settled_at = now()
+				WHERE budget_window_id = $1 AND state = 'reserved'
+				  AND created_at < now() - $2::interval
+			`, windowID, olderThan); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE budget_windows
+				SET reserved_amount = GREATEST(0, reserved_amount - $2), updated_at = now()
+				WHERE id = $1
+			`, windowID, releases[windowID]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if count > 0 {
+		logger.Info("reconciled stale budget reservations", "count", count)
+	}
+	return count, nil
 }
 
 func pruneHealthHistory(ctx context.Context, logger *slog.Logger, pool *pgxpool.Pool) {

@@ -438,22 +438,24 @@ func TestClientQuotaResponseBuilders(t *testing.T) {
 	usage := quotaUsage30d{Requests: 12, InputTokens: 3000, OutputTokens: 800, Cost: 1.25, Currency: "USD"}
 	windows := []budgetScopeRow{
 		{
-			ID:          uuid.New(),
-			ScopeType:   "organization",
-			ScopeID:     uuid.New(),
-			LimitAmount: "100.00",
-			SpentAmount: "10.00",
-			Currency:    "USD",
-			WindowEnd:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+			ID:             uuid.New(),
+			ScopeType:      "organization",
+			ScopeID:        uuid.New(),
+			LimitAmount:    "100.00",
+			SpentAmount:    "10.00",
+			ReservedAmount: "0",
+			Currency:       "USD",
+			WindowEnd:      time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
 		},
 		{
-			ID:          uuid.New(),
-			ScopeType:   "api_key",
-			ScopeID:     uuid.New(),
-			LimitAmount: "20.00",
-			SpentAmount: "5.50",
-			Currency:    "USD",
-			WindowEnd:   time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC),
+			ID:             uuid.New(),
+			ScopeType:      "api_key",
+			ScopeID:        uuid.New(),
+			LimitAmount:    "20.00",
+			SpentAmount:    "5.50",
+			ReservedAmount: "0",
+			Currency:       "USD",
+			WindowEnd:      time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC),
 		},
 	}
 

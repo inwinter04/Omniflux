@@ -37,6 +37,7 @@ type ServerDeps struct {
 	Governance      *governance.Manager
 	ReloadEngine    func(context.Context) error
 	RateLimitPerMin int
+	BudgetFailOpen  bool
 }
 
 func New(deps ServerDeps) http.Handler {
@@ -83,6 +84,7 @@ func New(deps ServerDeps) http.Handler {
 		Engine:                deps.Engine,
 		FX:                    deps.FX,
 		APIKeyPepper:          deps.APIKeyPepper,
+		BudgetFailOpen:        deps.BudgetFailOpen,
 		OnTransportError:      onTransportError,
 		QueryUpstreamBalances: deps.queryAuthorizedUpstreamBalances,
 	}

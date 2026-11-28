@@ -22,6 +22,7 @@ type Config struct {
 	APIKeyPepper      string
 	OTLTEndpoint      string
 	RateLimitPerMin   int
+	BudgetFailOpen    bool
 }
 
 func Load() (Config, error) {
@@ -35,6 +36,7 @@ func Load() (Config, error) {
 		APIKeyPepper:      os.Getenv("OMNIFLUX_API_KEY_PEPPER"),
 		OTLTEndpoint:      os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
 		RateLimitPerMin:   getenvInt("OMNIFLUX_RATE_LIMIT_PER_MIN", 60),
+		BudgetFailOpen:    getenvBool("OMNIFLUX_BUDGET_FAIL_OPEN", false),
 	}
 	masterKey, err := base64.StdEncoding.DecodeString(os.Getenv("OMNIFLUX_MASTER_KEY"))
 	if err != nil {
@@ -77,4 +79,16 @@ func getenvInt(key string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+func getenvBool(key string, fallback bool) bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	value, err := strconv.ParseBool(v)
+	if err != nil {
+		return fallback
+	}
+	return value
 }

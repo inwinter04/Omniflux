@@ -95,6 +95,10 @@ func run() error {
 	}
 	defer redisClient.Close()
 	gov := governance.NewManager(pool, cfg.MasterKey, logger, nil)
+	initVer, err := infra.CurrentEngineConfigVersion(ctx, pool)
+	if err != nil {
+		return err
+	}
 	specs, err := loadProviderSpecs(ctx, pool, cfg.MasterKey, gov)
 	if err != nil {
 		return err
@@ -105,15 +109,25 @@ func run() error {
 	}
 	defer engine.Close()
 	gov.SetEngine(engine)
-	gov.Start(ctx)
-	logger.Info("provider engine loaded", "accounts", len(specs))
-	reloadEngine := func(ctx context.Context) error {
+	reloadRaw := func(ctx context.Context) error {
 		next, err := loadProviderSpecs(ctx, pool, cfg.MasterKey, gov)
 		if err != nil {
 			return err
 		}
 		return engine.Reload(ctx, next)
 	}
+	watcher := infra.NewEngineConfigWatcher(pool, logger, initVer, 5*time.Second, reloadRaw)
+	gov.SetOnConfigVersionBumped(func(ctx context.Context, newVer int64) {
+		// 本机代理切换刚完成 applyEngineProxy；只有版本未被并发变更抢先时才 CAS 标记。
+		if !watcher.MarkAppliedIfConsecutive(newVer-1, newVer) {
+			if err := watcher.SyncIfNeeded(ctx); err != nil {
+				logger.Warn("sync engine config after proxy switch failed", "error", err)
+			}
+		}
+	})
+	watcher.Start(ctx)
+	gov.Start(ctx)
+	logger.Info("provider engine loaded", "accounts", len(specs))
 	authStore := auth.NewStore(pool)
 	mailer := mail.NewService(pool, cfg.MasterKey)
 	fxService := fx.NewService(pool, logger)
@@ -122,9 +136,16 @@ func run() error {
 		Logger: logger, Pool: pool, Redis: redisClient, Engine: engine,
 		FX: fxService, Auth: authStore, Mailer: mailer, Env: cfg.Env,
 		MasterKey: cfg.MasterKey, APIKeyPepper: cfg.APIKeyPepper,
-		Governance:      gov,
-		ReloadEngine:    reloadEngine,
+		Governance: gov,
+		ReloadEngine: func(ctx context.Context) error {
+			// 管理写节点先推进共享版本，再强制本机重建；其他副本由 NOTIFY/轮询收敛。
+			if _, err := infra.BumpEngineConfigVersion(ctx, pool); err != nil {
+				return err
+			}
+			return watcher.ForceReload(ctx)
+		},
 		RateLimitPerMin: cfg.RateLimitPerMin,
+		BudgetFailOpen:  cfg.BudgetFailOpen,
 	})
 	serverCtx, stopRequests := context.WithCancel(context.Background())
 	defer stopRequests()

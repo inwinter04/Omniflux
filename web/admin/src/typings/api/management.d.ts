@@ -1273,6 +1273,8 @@ declare namespace Api {
       window_end: string;
       limit_amount: string;
       spent_amount: string;
+      reserved_amount: string;
+      remaining_amount: string;
       currency: string;
       exceeded: boolean;
     }

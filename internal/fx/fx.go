@@ -15,6 +15,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/inwinter04/omniflux/internal/infra"
 )
 
 const (
@@ -114,27 +116,35 @@ func (s *Service) runLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.maybeSync(ctx)
+			// 未获得租约的副本也从 DB 刷新本机缓存，保证共享汇率视图收敛。
+			if err := s.reloadCache(ctx); err != nil {
+				s.logger.Warn("reload fx cache failed", "error", err)
+			}
 		}
 	}
 }
 
 func (s *Service) maybeSync(ctx context.Context) {
-	settings, err := s.loadSettings(ctx)
-	if err != nil || !settings.AutoSyncEnabled {
-		return
-	}
-	interval := time.Duration(settings.SyncIntervalHours) * time.Hour
-	if interval <= 0 {
-		interval = 12 * time.Hour
-	}
-	if settings.LastSyncedAt != nil && time.Since(*settings.LastSyncedAt) < interval {
-		return
-	}
-	syncCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	if _, _, err := s.SyncNow(syncCtx); err != nil {
-		s.logger.Warn("scheduled fx rate sync failed", "error", err)
-	}
+	// 只有一个副本访问外部汇率 API；其他副本通过 reloadCache / 后续 DB 查询读取已更新汇率。
+	_, _ = infra.TryWithAdvisoryLock(ctx, s.pool, "fx:auto_sync", func(leaseCtx context.Context) error {
+		settings, err := s.loadSettings(leaseCtx)
+		if err != nil || !settings.AutoSyncEnabled {
+			return err
+		}
+		interval := time.Duration(settings.SyncIntervalHours) * time.Hour
+		if interval <= 0 {
+			interval = 12 * time.Hour
+		}
+		if settings.LastSyncedAt != nil && time.Since(*settings.LastSyncedAt) < interval {
+			return nil
+		}
+		syncCtx, cancel := context.WithTimeout(leaseCtx, 20*time.Second)
+		defer cancel()
+		if _, _, err := s.SyncNow(syncCtx); err != nil {
+			s.logger.Warn("scheduled fx rate sync failed", "error", err)
+		}
+		return nil
+	})
 }
 
 func (s *Service) reloadCache(ctx context.Context) error {
@@ -486,9 +496,9 @@ func (s *Service) fetchOpenERAPI(ctx context.Context) (map[string]float64, strin
 		return nil, "", fmt.Errorf("http %d", resp.StatusCode)
 	}
 	var payload struct {
-		Result         string             `json:"result"`
-		TimeLastUnix   int64              `json:"time_last_update_unix"`
-		Rates          map[string]float64 `json:"rates"`
+		Result       string             `json:"result"`
+		TimeLastUnix int64              `json:"time_last_update_unix"`
+		Rates        map[string]float64 `json:"rates"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&payload); err != nil {
 		return nil, "", err

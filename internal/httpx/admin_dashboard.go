@@ -47,7 +47,7 @@ func (d ServerDeps) Dashboard(w http.ResponseWriter, r *http.Request) {
 			(SELECT CASE WHEN count(*) = 0 THEN '-' ELSE (count(*) FILTER (WHERE state = 'success') * 100 / count(*))::text || '%' END
 				FROM usage_records WHERE organization_id = $1 AND created_at >= now() - interval '7 days'),
 			(SELECT count(*) FROM budget_windows WHERE organization_id = $1 AND now() >= window_start AND now() < window_end),
-			(SELECT count(*) FROM budget_windows WHERE organization_id = $1 AND now() >= window_start AND now() < window_end AND spent_amount >= limit_amount)
+			(SELECT count(*) FROM budget_windows WHERE organization_id = $1 AND now() >= window_start AND now() < window_end AND spent_amount + reserved_amount >= limit_amount)
 	`, principal.OrganizationID).Scan(
 		&res.ActiveServices, &res.ActiveProviders, &res.ActiveAPIKeys, &res.UserCount,
 		&res.DepartmentCount, &res.ProjectCount, &res.ApplicationCount,

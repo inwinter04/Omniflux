@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/inwinter04/omniflux/internal/app"
 	"github.com/inwinter04/omniflux/internal/auth"
@@ -36,15 +37,30 @@ type integrationEnv struct {
 	srv    *httptest.Server
 	pool   *pgxpool.Pool
 	engine *bifrostx.Engine
+	redis  *redis.Client
 }
 
 var itEnv *integrationEnv
+var integrationBudgetFailOpen bool
 
 func setupIntegration(t *testing.T) *integrationEnv {
+	return setupIntegrationWithBudgetFailOpen(t, false)
+}
+
+func setupIntegrationWithBudgetFailOpen(t *testing.T, failOpen bool) *integrationEnv {
 	t.Helper()
 	if itEnv != nil {
-		return itEnv
+		if integrationBudgetFailOpen == failOpen {
+			return itEnv
+		}
+		itEnv.srv.Close()
+		itEnv.pool.Close()
+		if itEnv.redis != nil {
+			_ = itEnv.redis.Close()
+		}
+		itEnv = nil
 	}
+	integrationBudgetFailOpen = failOpen
 	dbURL := os.Getenv(integrationDBEnv)
 	if dbURL == "" {
 		t.Skipf("%s not set; skip integration test", integrationDBEnv)
@@ -140,17 +156,34 @@ func setupIntegration(t *testing.T) *integrationEnv {
 		return engine.Reload(ctx, specs)
 	}
 	fxService := fx.NewService(pool, logger)
+	// 本机 Redis 可用时让集成数据面共享熔断/限流状态；不可用时维持原 local fallback 行为。
+	var redisClient *redis.Client
+	if addr := os.Getenv("OMNIFLUX_TEST_REDIS_ADDR"); addr != "" {
+		client := redis.NewClient(&redis.Options{Addr: addr})
+		if err := client.Ping(ctx).Err(); err == nil {
+			// schema reset 不会清 Redis；集成环境先 flush，避免限流计数跨测试污染。
+			if err := client.FlushDB(ctx).Err(); err != nil {
+				t.Fatalf("flush integration redis: %v", err)
+			}
+			redisClient = client
+			t.Cleanup(func() { _ = client.Close() })
+		} else {
+			_ = client.Close()
+		}
+	}
+
 	handler := New(ServerDeps{
-		Logger: logger, Pool: pool, Engine: engine, FX: fxService,
+		Logger: logger, Pool: pool, Engine: engine, FX: fxService, Redis: redisClient,
 		Auth: auth.NewStore(pool), Mailer: mailer, Env: "development",
 		MasterKey: cfg.MasterKey, APIKeyPepper: cfg.APIKeyPepper,
-		Governance:   gov,
-		ReloadEngine: reloadEngine,
+		Governance:     gov,
+		ReloadEngine:   reloadEngine,
+		BudgetFailOpen: integrationBudgetFailOpen,
 	})
 	srv := httptest.NewServer(handler)
 	mailer.settings.PublicBaseURL = srv.URL
 	t.Cleanup(srv.Close)
-	itEnv = &integrationEnv{mailer: mailer, srv: srv, pool: pool, engine: engine}
+	itEnv = &integrationEnv{mailer: mailer, srv: srv, pool: pool, engine: engine, redis: redisClient}
 	t.Cleanup(func() {
 		itEnv = nil
 	})

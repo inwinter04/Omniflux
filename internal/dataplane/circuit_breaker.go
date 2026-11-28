@@ -2,26 +2,48 @@ package dataplane
 
 import (
 	"context"
-	"fmt"
+	"net/http"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/redis/go-redis/v9"
 )
 
+// CircuitState 是路由调度和 API 输出共用的候选熔断视图。
 type CircuitState struct {
-	Open          bool       `json:"open"`
-	Failures      int        `json:"failures"`
-	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
+	Open             bool       `json:"open"`
+	HalfOpen         bool       `json:"half_open,omitempty"`
+	HalfOpenInFlight int        `json:"half_open_inflight,omitempty"`
+	Failures         int        `json:"failures"`
+	CooldownUntil    *time.Time `json:"cooldown_until,omitempty"`
 }
 
+const (
+	breakerStateClosed   = "closed"
+	breakerStateOpen     = "open"
+	breakerStateHalfOpen = "half_open"
+
+	halfOpenLeaseMS = int64(60_000)
+)
+
+var metricBreakerRedisFallback = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "omniflux_circuit_breaker_redis_fallback_total",
+	Help: "Circuit breaker operations that fell back to the local state machine",
+}, []string{"op"})
+
 type localBreakerEntry struct {
-	failures      int
-	cooldownUntil time.Time
-	updatedAt     time.Time
+	state            string
+	failures         int
+	cooldownUntil    time.Time
+	halfOpenInflight int
+	halfOpenExpireAt time.Time
+	updatedAt        time.Time
 }
 
 type cachedServiceStats struct {
@@ -29,8 +51,8 @@ type cachedServiceStats struct {
 	health    map[uuid.UUID]candidateHealth
 }
 
-// CandidateBreaker maintains short-term candidate failure circuit state (Redis primary, memory fallback),
-// round-robin counters, and short-lived hot telemetry cache to avoid heavy per-request SQL aggregation.
+// CandidateBreaker 维护候选熔断、round-robin 和健康统计缓存。
+// 熔断以 Redis 为准实现跨副本状态；Redis 不可用时切换到等价本地状态机。
 type CandidateBreaker struct {
 	redis *redis.Client
 
@@ -51,75 +73,312 @@ func NewCandidateBreaker(client *redis.Client) *CandidateBreaker {
 }
 
 func breakerKey(candidateID string) string {
-	return "omniflux:cb:" + candidateID
+	return "omniflux:cb:v2:" + candidateID
 }
 
+// breakerStatesFromHash 将 Redis Hash 映射为冷却、半开过期与并发限额状态。
+func breakerStatesFromHash(fields map[string]string, now time.Time, maxHalfOpen int) CircuitState {
+	st := CircuitState{}
+	st.Failures, _ = strconv.Atoi(fields["failures"])
+	if st.Failures < 0 {
+		st.Failures = 0
+	}
+
+	switch fields["state"] {
+	case breakerStateOpen:
+		if untilMS, err := strconv.ParseInt(fields["cooldown_until_ms"], 10, 64); err == nil {
+			until := time.UnixMilli(untilMS)
+			st.CooldownUntil = &until
+			st.Open = now.Before(until)
+		} else {
+			st.Open = true
+		}
+		if !st.Open {
+			st.HalfOpen = true
+		}
+	case breakerStateHalfOpen:
+		st.HalfOpen = true
+		expireMS, _ := strconv.ParseInt(fields["half_open_expire_ms"], 10, 64)
+		inflight, _ := strconv.Atoi(fields["half_open_inflight"])
+		if inflight < 0 {
+			inflight = 0
+		}
+		if now.UnixMilli() > expireMS {
+			inflight = 0
+		}
+		st.HalfOpenInFlight = inflight
+		st.Open = inflight >= maxHalfOpen
+	}
+	return st
+}
+
+func (b *CandidateBreaker) recordFallback(op string) {
+	metricBreakerRedisFallback.WithLabelValues(op).Inc()
+}
+
+// States 批量读取 Redis 中的候选状态；任一批量命令失败则全部回退本地视图。
 func (b *CandidateBreaker) States(ctx context.Context, candidateIDs []uuid.UUID, cfg CircuitBreakerPolicy) map[uuid.UUID]CircuitState {
 	out := make(map[uuid.UUID]CircuitState, len(candidateIDs))
 	if b == nil || !cfg.Enabled || len(candidateIDs) == 0 {
 		return out
 	}
 	now := time.Now()
-	if b.redis != nil {
+	maxHalfOpen := cfg.HalfOpenMaxCalls
+	if maxHalfOpen < 1 {
+		maxHalfOpen = 1
+	}
+
+	if b.redis == nil {
+		b.recordFallback("states")
+	} else {
 		keys := make([]string, len(candidateIDs))
+		cmds := make([]*redis.MapStringStringCmd, len(candidateIDs))
+		pipe := b.redis.Pipeline()
 		for i, id := range candidateIDs {
 			keys[i] = breakerKey(id.String())
+			cmds[i] = pipe.HGetAll(ctx, keys[i])
 		}
-		vals, err := b.redis.MGet(ctx, keys...).Result()
-		if err == nil && len(vals) == len(candidateIDs) {
-			for i, raw := range vals {
-				id := candidateIDs[i]
-				if raw == nil {
-					continue
+		_, err := pipe.Exec(ctx)
+		if err == nil {
+			for i, cmd := range cmds {
+				fields, cmdErr := cmd.Result()
+				if cmdErr != nil && cmdErr != redis.Nil {
+					break
 				}
-				text := fmt.Sprint(raw)
-				st := parseBreakerValue(text, now)
-				if st.Open || st.Failures > 0 {
-					out[id] = st
+				st := breakerStatesFromHash(fields, now, maxHalfOpen)
+				if st.Open || st.Failures > 0 || st.HalfOpen {
+					out[candidateIDs[i]] = st
 				}
 			}
 			return out
 		}
+		b.recordFallback("states")
 	}
 
 	b.mu.RLock()
+	defer b.mu.RUnlock()
 	for _, id := range candidateIDs {
-		if entry, ok := b.local[id.String()]; ok {
-			open := !entry.cooldownUntil.IsZero() && now.Before(entry.cooldownUntil)
-			if open || entry.failures > 0 {
-				var cd *time.Time
-				if open {
-					t := entry.cooldownUntil
-					cd = &t
-				}
-				out[id] = CircuitState{Open: open, Failures: entry.failures, CooldownUntil: cd}
-			}
+		entry, ok := b.local[id.String()]
+		if !ok {
+			continue
+		}
+		st := localCircuitState(entry, now, maxHalfOpen)
+		if st.Open || st.Failures > 0 || st.HalfOpen {
+			out[id] = st
 		}
 	}
-	b.mu.RUnlock()
 	return out
 }
 
-func (b *CandidateBreaker) RecordSuccess(ctx context.Context, candidateID string) {
+func localCircuitState(entry localBreakerEntry, now time.Time, maxHalfOpen int) CircuitState {
+	st := CircuitState{Failures: entry.failures}
+	if entry.cooldownUntil.After(now) {
+		until := entry.cooldownUntil
+		st.CooldownUntil = &until
+		st.Open = true
+		return st
+	}
+	if entry.state == breakerStateHalfOpen {
+		st.HalfOpen = true
+		if now.After(entry.halfOpenExpireAt) {
+			st.HalfOpenInFlight = 0
+			st.Open = false
+		} else {
+			st.HalfOpenInFlight = entry.halfOpenInflight
+			st.Open = entry.halfOpenInflight >= maxHalfOpen
+		}
+	} else if entry.state == breakerStateOpen {
+		// 冷却已过期的 open 暴露为 half-open 候选。
+		st.HalfOpen = true
+	}
+	return st
+}
+
+// breakerRedisContext 为熔断结论写回使用独立短超时；客户端取消不能阻断跨副本状态更新。
+func breakerRedisContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+}
+
+func clampHalfOpenMaxCalls(maxCalls int) int {
+	if maxCalls < 1 {
+		return 1
+	}
+	if maxCalls > 10 {
+		return 10
+	}
+	return maxCalls
+}
+
+// tryAcquireScript 保证 open -> half-open、半开过期重置与名额占用在同一 Redis 原子操作内完成。
+var tryAcquireScript = redis.NewScript(`
+local state = redis.call('HGET', KEYS[1], 'state')
+if not state then state = 'closed' end
+local nowMS = tonumber(ARGV[1])
+local maxCalls = tonumber(ARGV[2])
+local leaseMS = tonumber(ARGV[3])
+local ttlSec = tonumber(ARGV[4])
+
+if state == 'closed' then
+	return {1, 0}
+end
+if state == 'open' then
+	local untilMS = tonumber(redis.call('HGET', KEYS[1], 'cooldown_until_ms') or '0')
+	if nowMS < untilMS then
+		return {0, 0}
+	end
+	redis.call('HMSET', KEYS[1], 'state', 'half_open', 'half_open_inflight', 1, 'half_open_expire_ms', nowMS + leaseMS)
+	redis.call('EXPIRE', KEYS[1], ttlSec)
+	return {1, 1}
+end
+
+local inflight = tonumber(redis.call('HGET', KEYS[1], 'half_open_inflight') or '0')
+local expireMS = tonumber(redis.call('HGET', KEYS[1], 'half_open_expire_ms') or '0')
+if nowMS > expireMS then
+	inflight = 0
+end
+if inflight >= maxCalls then
+	return {0, 1}
+end
+redis.call('HMSET', KEYS[1], 'state', 'half_open', 'half_open_inflight', inflight + 1, 'half_open_expire_ms', nowMS + leaseMS)
+redis.call('EXPIRE', KEYS[1], ttlSec)
+return {1, 1}
+`)
+
+// TryAcquireAttempt 在真正调用上游前原子获取 closed/half-open 尝试许可。
+func (b *CandidateBreaker) TryAcquireAttempt(ctx context.Context, candidateID string, cfg CircuitBreakerPolicy) (bool, bool) {
+	if b == nil || !cfg.Enabled || candidateID == "" {
+		return true, false
+	}
+	maxCalls := clampHalfOpenMaxCalls(cfg.HalfOpenMaxCalls)
+	now := time.Now()
+
+	if b.redis == nil {
+		b.recordFallback("try_acquire")
+	} else {
+		result, err := tryAcquireScript.Run(ctx, b.redis, []string{breakerKey(candidateID)},
+			now.UnixMilli(), maxCalls, halfOpenLeaseMS, breakerTTLSeconds(cfg.CooldownSeconds)).Result()
+		if err == nil {
+			if values, ok := result.([]any); ok && len(values) == 2 {
+				allowed := toScriptBool(values[0])
+				halfOpen := toScriptBool(values[1])
+				return allowed, halfOpen
+			}
+		}
+		b.recordFallback("try_acquire")
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	entry := b.local[candidateID]
+	if entry.state == "" {
+		entry.state = breakerStateClosed
+	}
+	entry.updatedAt = now
+	switch {
+	case entry.state == breakerStateOpen && entry.cooldownUntil.After(now):
+		b.local[candidateID] = entry
+		return false, false
+	case entry.state == breakerStateOpen || (entry.state == breakerStateHalfOpen && now.After(entry.halfOpenExpireAt)):
+		entry.state = breakerStateHalfOpen
+		entry.halfOpenInflight = 1
+		entry.halfOpenExpireAt = now.Add(time.Duration(halfOpenLeaseMS) * time.Millisecond)
+		b.local[candidateID] = entry
+		return true, true
+	case entry.state == breakerStateHalfOpen:
+		if entry.halfOpenInflight >= maxCalls {
+			b.local[candidateID] = entry
+			return false, true
+		}
+		entry.halfOpenInflight++
+		entry.halfOpenExpireAt = now.Add(time.Duration(halfOpenLeaseMS) * time.Millisecond)
+		b.local[candidateID] = entry
+		return true, true
+	default:
+		b.local[candidateID] = entry
+		return true, false
+	}
+}
+
+var releaseHalfOpenScript = redis.NewScript(`
+local state = redis.call('HGET', KEYS[1], 'state')
+if state ~= 'half_open' then return 0 end
+local inflight = tonumber(redis.call('HGET', KEYS[1], 'half_open_inflight') or '0')
+if inflight <= 0 then return 0 end
+redis.call('HSET', KEYS[1], 'half_open_inflight', inflight - 1)
+return 1
+`)
+
+// ReleaseHalfOpen 归还未产生熔断结论的半开探测名额。
+func (b *CandidateBreaker) ReleaseHalfOpen(ctx context.Context, candidateID string) {
 	if b == nil || candidateID == "" {
 		return
 	}
-	if b.redis != nil {
-		_ = b.redis.Del(ctx, breakerKey(candidateID)).Err()
+	released := false
+	if b.redis == nil {
+		b.recordFallback("release")
+	} else {
+		redisCtx, cancelRedis := breakerRedisContext(ctx)
+		defer cancelRedis()
+		if err := releaseHalfOpenScript.Run(redisCtx, b.redis, []string{breakerKey(candidateID)}).Err(); err == nil {
+			released = true
+		} else if err != redis.Nil {
+			b.recordFallback("release")
+		}
 	}
+	if released {
+		return
+	}
+
 	b.mu.Lock()
-	delete(b.local, candidateID)
-	b.mu.Unlock()
+	defer b.mu.Unlock()
+	entry, ok := b.local[candidateID]
+	if !ok || entry.state != breakerStateHalfOpen || entry.halfOpenInflight <= 0 {
+		return
+	}
+	entry.halfOpenInflight--
+	b.local[candidateID] = entry
 }
 
-func (b *CandidateBreaker) RecordFailure(ctx context.Context, candidateID string, statusCode int, errCode, errType string, rp RetryPolicy, cfg CircuitBreakerPolicy) {
-	if b == nil || !cfg.Enabled || candidateID == "" {
-		return
+var recordFailureScript = redis.NewScript(`
+local state = redis.call('HGET', KEYS[1], 'state')
+if not state then state = 'closed' end
+local failures = redis.call('HINCRBY', KEYS[1], 'failures', 1)
+local threshold = tonumber(ARGV[2])
+local cooldownMS = tonumber(ARGV[3])
+local ttlSec = tonumber(ARGV[4])
+local nowMS = tonumber(ARGV[1])
+
+if state == 'half_open' then
+	redis.call('HMSET', KEYS[1], 'state', 'open', 'cooldown_until_ms', nowMS + cooldownMS,
+		'half_open_inflight', 0, 'half_open_expire_ms', 0)
+elseif failures >= threshold then
+	redis.call('HMSET', KEYS[1], 'state', 'open', 'cooldown_until_ms', nowMS + cooldownMS,
+		'half_open_inflight', 0, 'half_open_expire_ms', 0)
+end
+redis.call('EXPIRE', KEYS[1], ttlSec)
+return failures
+`)
+
+func toScriptBool(value any) bool {
+	if number, ok := value.(int64); ok {
+		return number == 1
 	}
-	action := ClassifyAttemptOutcome(statusCode, errCode, errType, rp)
-	if !action.TripBreaker {
-		return
+	return false
+}
+
+func breakerTTLSeconds(cooldownSeconds int) int {
+	cooldown := time.Duration(cooldownSeconds) * time.Second
+	if cooldown < 5*time.Second {
+		cooldown = 30 * time.Second
 	}
+	ttl := int((cooldown + 60*time.Second).Seconds())
+	if ttl < 90 {
+		ttl = 90
+	}
+	return ttl
+}
+
+func effectiveBreakerLimits(cfg CircuitBreakerPolicy) (int, time.Duration) {
 	threshold := cfg.FailureThreshold
 	if threshold < 1 {
 		threshold = 5
@@ -128,28 +387,65 @@ func (b *CandidateBreaker) RecordFailure(ctx context.Context, candidateID string
 	if cooldown < 5*time.Second {
 		cooldown = 30 * time.Second
 	}
+	return threshold, cooldown
+}
+
+// RecordFailure 只记录会触发熔断的错误；Redis 脚本确保并发计数和打开状态不丢失。
+func (b *CandidateBreaker) RecordFailure(ctx context.Context, candidateID string, statusCode int,
+	errCode, errType string, rp RetryPolicy, cfg CircuitBreakerPolicy) {
+	if b == nil || !cfg.Enabled || candidateID == "" {
+		return
+	}
+	action := ClassifyAttemptOutcome(statusCode, errCode, errType, rp)
+	if !action.TripBreaker {
+		return
+	}
+	threshold, cooldown := effectiveBreakerLimits(cfg)
 	now := time.Now()
 
+	if b.redis == nil {
+		b.recordFallback("failure")
+	} else {
+		redisCtx, cancelRedis := breakerRedisContext(ctx)
+		defer cancelRedis()
+		_, err := recordFailureScript.Run(redisCtx, b.redis, []string{breakerKey(candidateID)},
+			now.UnixMilli(), threshold, cooldown.Milliseconds(), breakerTTLSeconds(cfg.CooldownSeconds)).Result()
+		if err == nil {
+			return
+		}
+		b.recordFallback("failure")
+	}
+
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	entry := b.local[candidateID]
+	if entry.state == "" {
+		entry.state = breakerStateClosed
+	}
 	entry.failures++
 	entry.updatedAt = now
-	if entry.failures >= threshold {
+	if entry.state == breakerStateHalfOpen || entry.failures >= threshold {
+		entry.state = breakerStateOpen
 		entry.cooldownUntil = now.Add(cooldown)
+		entry.halfOpenInflight = 0
+		entry.halfOpenExpireAt = time.Time{}
 	}
 	b.local[candidateID] = entry
-	b.mu.Unlock()
+}
 
-	if b.redis != nil {
-		key := breakerKey(candidateID)
-		untilUnix := int64(0)
-		if !entry.cooldownUntil.IsZero() {
-			untilUnix = entry.cooldownUntil.UnixMilli()
-		}
-		val := fmt.Sprintf("%d|%d", entry.failures, untilUnix)
-		ttl := cooldown + 60*time.Second
-		_ = b.redis.Set(ctx, key, val, ttl).Err()
+// RecordSuccess 关闭并清除跨副本与本机的熔断状态。
+func (b *CandidateBreaker) RecordSuccess(ctx context.Context, candidateID string) {
+	if b == nil || candidateID == "" {
+		return
 	}
+	if b.redis != nil {
+		redisCtx, cancelRedis := breakerRedisContext(ctx)
+		defer cancelRedis()
+		_ = b.redis.Del(redisCtx, breakerKey(candidateID)).Err()
+	}
+	b.mu.Lock()
+	delete(b.local, candidateID)
+	b.mu.Unlock()
 }
 
 func (b *CandidateBreaker) NextRoundRobin(ctx context.Context, serviceID string) uint64 {
@@ -189,52 +485,57 @@ func (b *CandidateBreaker) StoreStats(orgID uuid.UUID, candidateIDs []uuid.UUID,
 	if b == nil || len(candidateIDs) == 0 {
 		return
 	}
-	copied := make(map[uuid.UUID]candidateHealth, len(health))
-	for k, v := range health {
-		copied[k] = v
-	}
-	key := statsCacheKey(orgID, candidateIDs)
 	b.statsMu.Lock()
-	if len(b.statsMap) > 512 {
-		now := time.Now()
-		for k, v := range b.statsMap {
-			if now.After(v.expiresAt) {
-				delete(b.statsMap, k)
-			}
-		}
-	}
-	b.statsMap[key] = cachedServiceStats{
-		expiresAt: time.Now().Add(15 * time.Second),
-		health:    copied,
+	b.statsMap[statsCacheKey(orgID, candidateIDs)] = cachedServiceStats{
+		expiresAt: time.Now().Add(30 * time.Second),
+		health:    health,
 	}
 	b.statsMu.Unlock()
 }
 
-func statsCacheKey(orgID uuid.UUID, ids []uuid.UUID) string {
-	b := make([]byte, 0, 40+len(ids)*37)
-	b = append(b, orgID.String()...)
-	for _, id := range ids {
-		b = append(b, '|')
-		b = append(b, id.String()...)
+func statsCacheKey(orgID uuid.UUID, candidateIDs []uuid.UUID) string {
+	key := orgID.String()
+	for _, id := range candidateIDs {
+		key += ":" + id.String()
 	}
-	return string(b)
+	return key
 }
 
-func parseBreakerValue(text string, now time.Time) CircuitState {
-	var failures int
-	var untilMS int64
-	for i := 0; i < len(text); i++ {
-		if text[i] == '|' {
-			failures, _ = strconv.Atoi(text[:i])
-			untilMS, _ = strconv.ParseInt(text[i+1:], 10, 64)
-			break
-		}
+// halfOpenAttempt 跟踪一次真实上游调用的半开许可，避免取消或不计错请求长期占用探测名额。
+type halfOpenAttempt struct {
+	breaker  *CandidateBreaker
+	id       string
+	active   bool
+	halfOpen bool
+}
+
+func acquireHalfOpenAttempt(ctx context.Context, breaker *CandidateBreaker, candidateID string, cfg CircuitBreakerPolicy) (bool, bool, halfOpenAttempt) {
+	allowed, isHalfOpen := breaker.TryAcquireAttempt(ctx, candidateID, cfg)
+	return allowed, isHalfOpen, halfOpenAttempt{breaker: breaker, id: candidateID, active: allowed, halfOpen: isHalfOpen}
+}
+
+func (g *halfOpenAttempt) consume() {
+	if g == nil || !g.active || !g.halfOpen {
+		return
 	}
-	if untilMS > 0 {
-		t := time.UnixMilli(untilMS)
-		if now.Before(t) {
-			return CircuitState{Open: true, Failures: failures, CooldownUntil: &t}
-		}
+	g.active = false
+}
+
+func (g *halfOpenAttempt) release(ctx context.Context) {
+	if g == nil || !g.active || !g.halfOpen {
+		return
 	}
-	return CircuitState{Open: false, Failures: failures}
+	g.active = false
+	g.breaker.ReleaseHalfOpen(ctx, g.id)
+}
+
+func circuitBreakerUnavailableError() *schemas.BifrostError {
+	return &schemas.BifrostError{
+		StatusCode: intPtr(http.StatusServiceUnavailable),
+		Type:       stringPtr("circuit_breaker_error"),
+		Error: &schemas.ErrorField{
+			Code:    stringPtr("circuit_breaker_saturated"),
+			Message: "All upstream model candidates are circuit-breaker saturated.",
+		},
+	}
 }

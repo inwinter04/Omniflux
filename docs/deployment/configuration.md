@@ -16,6 +16,7 @@ Omniflux 遵循标准的 12-Factor 原则，所有运行时行为均由系统环
 | `OMNIFLUX_REDIS_ADDR` | 否 | `localhost:6379` | Redis 服务连接地址（主机名:端口） |
 | `OMNIFLUX_RATE_LIMIT_PER_MIN`| 否 | `60` | 数据面 API 的全局默认单 Key 限流阈值（次/分钟）；单个 Key 未独立配置时沿用此阈值 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`| 否 | - | OpenTelemetry 追踪上报端点（如 `http://otel-collector:4317`） |
+| `OMNIFLUX_BUDGET_FAIL_OPEN` | 否 | `false` | 预算数据库事务异常时的策略：默认 `false` 严格 fail-closed 并返回 503 `budget_unavailable`；仅显式设为 `true` 时记录警告并放行 |
 
 ## 生产安全密钥生成指南
 

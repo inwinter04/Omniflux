@@ -88,9 +88,6 @@ func (d Deps) Embeddings(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, "model_access_denied", "The current project is not allowed to invoke this model service.")
 		return
 	}
-	if !d.checkBudgets(w, r, keyCtx) {
-		return
-	}
 	scores := d.loadCandidateHealthWithBreaker(r.Context(), keyCtx.OrganizationID, svc.Candidates, svc.Policy.CircuitBreaker)
 	var rr uint64
 	if svc.Policy.Strategy == StrategyRoundRobin {
@@ -102,72 +99,175 @@ func (d Deps) Embeddings(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, "no_eligible_candidates", "No upstream model candidate matches the route policy constraints.", apiErrorOptions{Reason: "no_eligible_candidates", Param: "model", Params: map[string]any{"model": meta.Model}})
 		return
 	}
-	primary := chain[0]
-	requestID := uuid.New()
 
-	provider, err := bifrostx.EngineProviderKey(primary.AccountID, primary.Provider, primary.APIProtocol)
-	if err != nil {
-		apiError(w, http.StatusInternalServerError, "internal_error", "Candidate provider is not supported.", apiErrorOptions{Reason: "unsupported_provider", Params: map[string]any{"provider": primary.Provider}})
-		return
-	}
-
-	if err := d.recordPendingDecision(r.Context(), requestID, &keyCtx, nil, "api", svc, decision); err != nil {
-		apiError(w, http.StatusInternalServerError, "internal_error", "Failed to record routing decision.")
-		return
-	}
-
-	items := make([]schemas.EmbeddingInputItem, 0, len(meta.Input))
+	embeddingTokens := 0
 	for _, text := range meta.Input {
-		text := text
-		items = append(items, schemas.EmbeddingInputItem{
-			Content: schemas.EmbeddingContent{
-				{Type: schemas.EmbeddingContentPartTypeText, Text: &text},
-			},
-		})
+		embeddingTokens += max((len(text)+2)/3, 1)
 	}
-
-	timeout := time.Duration(svc.Policy.ProviderTimeoutMS) * time.Millisecond
-	bctx := schemas.NewBifrostContext(r.Context(), time.Now().Add(timeout))
-	bctx.SetValue(schemas.BifrostContextKeyAPIKeyID, primary.AccountID)
-	req := &schemas.BifrostEmbeddingRequest{
-		Provider:  provider,
-		Model:     primary.UpstreamModel,
-		Input:     items,
-		Fallbacks: fallbackSpecs(chain),
+	requestID := uuid.New()
+	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(chain, embeddingTokens, 0)) {
+		return
 	}
+	defer d.releaseBudget(context.WithoutCancel(r.Context()), requestID)
 
-	resp, bifrostErr := d.Engine.Client().EmbeddingRequest(bctx, req)
-	if bifrostErr != nil {
+	// 不再把 fallback 链交给引擎隐式透传；每个真实上游调用前都单独获取熔断许可。
+	rp := svc.Policy.RetryPolicy
+	cb := svc.Policy.CircuitBreaker
+	attempts := make([]AttemptRecord, 0, len(chain))
+	skipAccounts := make(map[string]bool)
+	var lastErr *schemas.BifrostError
+	sawCircuitDenial := false
+	var served candidate
+	var resp *schemas.BifrostEmbeddingResponse
+	var bctx *schemas.BifrostContext
+	pendingRecorded := false
+
+items:
+	for _, cand := range chain {
+		if r.Context().Err() != nil {
+			break
+		}
+		if skipAccounts[cand.AccountID] {
+			attempts = append(attempts, AttemptRecord{
+				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
+				Outcome: "skipped_same_account",
+			})
+			continue
+		}
+		provider, err := bifrostx.EngineProviderKey(cand.AccountID, cand.Provider, cand.APIProtocol)
+		if err != nil {
+			attempts = append(attempts, AttemptRecord{
+				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
+				ErrorClass: "unsupported_provider", ErrorMessage: err.Error(), Outcome: "failed",
+			})
+			lastErr = &schemas.BifrostError{
+				StatusCode: intPtr(http.StatusBadGateway),
+				Type:       stringPtr("unsupported_provider"),
+				Error:      &schemas.ErrorField{Message: err.Error()},
+			}
+			continue
+		}
+
+		permitted, isHalfOpen, halfOpen := acquireHalfOpenAttempt(r.Context(), d.Breaker(), cand.ID, cb)
+		if !permitted {
+			sawCircuitDenial = true
+			outcome := "circuit_open"
+			if isHalfOpen {
+				outcome = "circuit_half_open_saturated"
+			}
+			attempts = append(attempts, AttemptRecord{
+				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
+				Outcome: outcome,
+			})
+			continue
+		}
+
+		if !pendingRecorded {
+			if err := d.recordPendingDecision(r.Context(), requestID, &keyCtx, nil, "api", svc, decision); err != nil {
+				halfOpen.release(r.Context())
+				apiError(w, http.StatusInternalServerError, "internal_error", "Failed to record routing decision.")
+				return
+			}
+			pendingRecorded = true
+		}
+
+		items := make([]schemas.EmbeddingInputItem, 0, len(meta.Input))
+		for _, text := range meta.Input {
+			text := text
+			items = append(items, schemas.EmbeddingInputItem{
+				Content: schemas.EmbeddingContent{
+					{Type: schemas.EmbeddingContentPartTypeText, Text: &text},
+				},
+			})
+		}
+
+		timeout := time.Duration(svc.Policy.ProviderTimeoutMS) * time.Millisecond
+		if timeout <= 0 {
+			timeout = 60 * time.Second
+		}
+		attemptStart := time.Now()
+		bctx = schemas.NewBifrostContext(r.Context(), time.Now().Add(timeout))
+		bctx.SetValue(schemas.BifrostContextKeyAPIKeyID, cand.AccountID)
+		req := &schemas.BifrostEmbeddingRequest{
+			Provider: provider,
+			Model:    cand.UpstreamModel,
+			Input:    items,
+		}
+
+		resp, bifrostErr := d.Engine.Client().EmbeddingRequest(bctx, req)
+		attemptMS := int(time.Since(attemptStart).Milliseconds())
+		if bifrostErr == nil && resp != nil {
+			halfOpen.consume()
+			d.Breaker().RecordSuccess(r.Context(), cand.ID)
+			served = cand
+			attempts = append(attempts, AttemptRecord{
+				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
+				StatusCode: http.StatusOK, LatencyMS: attemptMS, Outcome: "success",
+			})
+			break items
+		}
+
+		if bifrostErr == nil {
+			bifrostErr = &schemas.BifrostError{
+				StatusCode: intPtr(http.StatusBadGateway),
+				Type:       stringPtr("upstream_error"),
+				Error:      &schemas.ErrorField{Message: "Upstream returned an empty embedding response."},
+			}
+		}
+		lastErr = bifrostErr
 		statusCode, errCode, errType, errMsg := extractBifrostErrorInfo(bifrostErr)
-		action := ClassifyAttemptOutcome(statusCode, errCode, errType, svc.Policy.RetryPolicy)
-		d.Breaker().RecordFailure(r.Context(), primary.ID, statusCode, errCode, errType, svc.Policy.RetryPolicy, svc.Policy.CircuitBreaker)
-		d.recordChainFailureWithProtocol(r.Context(), &keyCtx, requestID, chain, []AttemptRecord{{
-			CandidateID: primary.ID, Provider: primary.Provider, UpstreamModel: primary.UpstreamModel,
+		if d.OnTransportError != nil && statusCode == 0 {
+			d.OnTransportError(logicalProviderName(cand.Provider))
+		}
+		action := ClassifyAttemptOutcome(statusCode, errCode, errType, rp)
+		if action.TripBreaker {
+			halfOpen.consume()
+		} else {
+			halfOpen.release(r.Context())
+		}
+		d.Breaker().RecordFailure(r.Context(), cand.ID, statusCode, errCode, errType, rp, cb)
+		attempts = append(attempts, AttemptRecord{
+			CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 			StatusCode: statusCode, ErrorClass: action.Class, ErrorType: errType, ErrorMessage: errMsg,
-			LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "failed",
-		}}, bifrostErr, start, nil, usageSnapshot{}, ClientProtocolOpenAIChat)
-		writeBifrostError(w, bifrostErr)
+			LatencyMS: attemptMS, Outcome: "failed",
+		})
+		if action.SkipSameAccount {
+			skipAccounts[cand.AccountID] = true
+		}
+		if !action.ShouldFallback {
+			break items
+		}
+	}
+
+	if resp == nil {
+		if lastErr == nil && sawCircuitDenial {
+			lastErr = circuitBreakerUnavailableError()
+		}
+		if lastErr == nil {
+			lastErr = &schemas.BifrostError{
+				StatusCode: intPtr(http.StatusBadGateway),
+				Type:       stringPtr("upstream_error"),
+				Error:      &schemas.ErrorField{Message: "All upstream embedding candidates failed."},
+			}
+		}
+		if pendingRecorded {
+			d.recordChainFailureWithProtocol(r.Context(), &keyCtx, requestID, chain, attempts, lastErr, start, nil, usageSnapshot{}, ClientProtocolOpenAIChat)
+		}
+		if sawCircuitDenial && lastErr.StatusCode != nil && *lastErr.StatusCode == http.StatusServiceUnavailable {
+			apiError(w, http.StatusServiceUnavailable, "circuit_breaker_saturated", "All upstream embedding candidates are circuit-breaker saturated.", apiErrorOptions{Reason: "circuit_breaker_saturated"})
+			return
+		}
+		writeBifrostError(w, lastErr)
 		return
 	}
 
-	servedProvider := string(resp.ExtraFields.RoutingInfo.Provider)
 	servedModel := resp.ExtraFields.RoutingInfo.Model
-	served, lookupErr := chain.findCandidate(servedProvider, servedModel, resp.ExtraFields.RoutingInfo.Key)
-	if lookupErr == nil {
-		d.Breaker().RecordSuccess(r.Context(), served.ID)
-		servedProvider = logicalProviderName(served.Provider)
-	} else {
-		servedProvider = logicalProviderName(primary.Provider)
+	if servedModel == "" {
+		servedModel = served.UpstreamModel
 	}
-
 	usage := usageFromBifrost(resp.Usage)
 	inputTokens, outputTokens, cachedTokens, _ := usage.tokens()
-	cost := 0.0
-	usageSource := stringPtrNil("computed", usage.hasTokens())
-	if usage.hasTokens() {
-		// embedding 成本按输入 token 计价。
-		cost = served.costUSD(inputTokens, 0)
-	}
+	cost := served.costUSD(inputTokens, 0)
 
 	// 转回 OpenAI 响应结构;EmbeddingStruct 保留 provider 原始精度并自带 marshal。
 	data := make([]map[string]any, 0, len(resp.Data))
@@ -189,14 +289,13 @@ func (d Deps) Embeddings(w http.ResponseWriter, r *http.Request) {
 	})
 
 	total := int(time.Since(start).Milliseconds())
-	candidateID := uuidPtr(served.ID, lookupErr == nil)
 	store := usageStore{pool: d.Pool, fxRates: d.fxRatesSnapshot()}
 	if err := store.finalize(context.WithoutCancel(r.Context()), requestID, finalUsage{
 		State:         "success",
 		StatusCode:    intPtr(http.StatusOK),
-		CandidateID:   candidateID,
-		Provider:      stringPtr(servedProvider),
-		UpstreamModel: stringPtr(servedModel),
+		CandidateID:   uuidPtr(served.ID, served.ID != ""),
+		Provider:      stringPtr(logicalProviderName(served.Provider)),
+		UpstreamModel: stringPtr(served.UpstreamModel),
 		InputTokens:   inputTokens,
 		OutputTokens:  outputTokens,
 		CachedTokens:  cachedTokens,
@@ -204,8 +303,8 @@ func (d Deps) Embeddings(w http.ResponseWriter, r *http.Request) {
 		Cost:          cost,
 		Currency:      currencyOf(served),
 		TotalMS:       total,
-		UsageSource:   usageSource,
-		AttemptTrail:  attemptTrailJSON(chain, served, "success", "", bctx.GetRoutingEngineLogs()),
+		UsageSource:   stringPtrNil("computed", usage.hasTokens()),
+		AttemptTrail:  attemptTrailFromRecords(attempts),
 	}); err != nil {
 		d.Logger.Warn("finalize usage failed", "request_id", requestID, "error", err)
 	}

@@ -23,10 +23,11 @@ Captured metrics include:
 
 ## Budget Enforcement
 
-Projects can enforce hard spending ceilings:
-- **Pre-Call Check**: Before dispatching a request, Omniflux checks if cumulative historical settled spending exceeds the project budget. If exceeded, the call is blocked immediately with a `budget_exceeded` error.
-- **Post-Call Settlement**: Token costs are recorded atomically upon response completion.
-- **In-Flight Concurrency**: Highly concurrent parallel requests arriving at the exact millisecond may slightly overshoot before cutoff, consistent with standard distributed gateway behavior.
+Organization, project, application, and API-key budgets enforce hard ceilings under concurrent access:
+- **Transactional Pre-Reservation**: After routing, Omniflux estimates the most expensive same-currency candidate and locks every active budget window in one transaction. A request is rejected with `budget_exceeded` before upstream dispatch and before usage recording unless every window satisfies `spent + reserved <= limit`.
+- **Idempotent Settlement or Release**: Successful requests convert reservations into actual `spent_amount`. Upstream failure, timeout, cancellation, or zero-cost paths release unfinished reservations. The `(budget_window_id, request_id)` uniqueness constraint makes repeated settlement safe.
+- **Streaming Interruptions**: When a stream is interrupted after observable tokens are received, Omniflux records and settles those observed tokens. If no billable tokens were observed, the reservation is released.
+- **Multi-Replica Safety**: Windows are locked in stable `id` order and reservation/settlement state is committed in the same database transaction, so concurrent requests cannot break the hard limit.
 
 ## Distributed Rate Limiting
 
@@ -37,4 +38,4 @@ Built on Redis for high-throughput concurrency protection:
 
 ## Automated Reconciliation
 
-Background tasks continuously scan for dangling `pending` transactions caused by client disconnects or unexpected network termination, resolving unfinalized usage records into consistent states.
+Background tasks continuously scan for dangling `pending` transactions caused by client disconnects or unexpected network termination, resolving unfinalized usage records into consistent states. They also release budget reservations that remain `reserved` for more than one hour after a process crash, returning the amount to available budget.

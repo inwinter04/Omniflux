@@ -36,6 +36,7 @@ type Deps struct {
 	Engine                *bifrostx.Engine
 	FX                    *fx.Service
 	APIKeyPepper          string
+	BudgetFailOpen        bool
 	OnTransportError      func(providerKey string)
 	QueryUpstreamBalances func(ctx context.Context, orgID, projectID uuid.UUID) ([]UpstreamQuotaItem, error)
 

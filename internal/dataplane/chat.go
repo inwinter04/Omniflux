@@ -372,9 +372,6 @@ func (d Deps) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, "model_access_denied", "The current project is not allowed to invoke this model service.")
 		return
 	}
-	if !d.checkBudgets(w, r, keyCtx) {
-		return
-	}
 
 	reqCtx := ExtractChatRouteContext(meta, keyCtx, r.Header)
 	sessionKey := deriveChatSessionKey(r, meta, svc.Policy.SessionAffinity.KeyStrategy)
@@ -396,7 +393,15 @@ func (d Deps) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	estOut := 2048
+	if meta.Params != nil && meta.Params.MaxCompletionTokens != nil && *meta.Params.MaxCompletionTokens > 0 {
+		estOut = *meta.Params.MaxCompletionTokens
+	}
 	requestID := uuid.New()
+	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(decision.Chain, reqCtx.EstimatedInputTokens, estOut)) {
+		return
+	}
+	defer d.releaseBudget(context.WithoutCancel(r.Context()), requestID)
 	if err := d.recordPendingDecision(r.Context(), requestID, &keyCtx, nil, "api", svc, decision); err != nil {
 		apiError(w, http.StatusInternalServerError, "internal_error", "Failed to record routing decision.")
 		return
@@ -506,6 +511,7 @@ func (d Deps) executeNonStreamChain(ctx context.Context, svc resolvedService, ch
 	attempts := make([]AttemptRecord, 0, len(chain))
 	skipAccounts := make(map[string]bool)
 	var lastErr *schemas.BifrostError
+	sawCircuitDenial := false
 
 	for _, cand := range chain {
 		if ctx.Err() != nil {
@@ -529,6 +535,20 @@ func (d Deps) executeNonStreamChain(ctx context.Context, svc resolvedService, ch
 
 		maxRetries := rp.MaxRetriesPerCandidate
 		for retryIdx := 0; retryIdx <= maxRetries; retryIdx++ {
+			// 每次真实上游调用前抢占熔断许可；半开满员时明确记录并换下一个候选。
+			allowed, isHalfOpen, halfOpen := acquireHalfOpenAttempt(ctx, d.Breaker(), cand.ID, cb)
+			if !allowed {
+				sawCircuitDenial = true
+				outcome := "circuit_open"
+				if isHalfOpen {
+					outcome = "circuit_half_open_saturated"
+				}
+				attempts = append(attempts, AttemptRecord{
+					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
+					RetryCount: retryIdx, Outcome: outcome,
+				})
+				break
+			}
 			attemptStart := time.Now()
 			attemptCtx, cancelAttempt := context.WithTimeout(ctx, perTimeout)
 			bctx := schemas.NewBifrostContext(attemptCtx, time.Now().Add(perTimeout))
@@ -544,6 +564,7 @@ func (d Deps) executeNonStreamChain(ctx context.Context, svc resolvedService, ch
 			attemptMS := int(time.Since(attemptStart).Milliseconds())
 
 			if bifrostErr == nil {
+				halfOpen.consume()
 				d.Breaker().RecordSuccess(ctx, cand.ID)
 				attempts = append(attempts, AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
@@ -558,6 +579,11 @@ func (d Deps) executeNonStreamChain(ctx context.Context, svc resolvedService, ch
 				d.OnTransportError(logicalProviderName(cand.Provider))
 			}
 			action := ClassifyAttemptOutcome(statusCode, errCode, errType, rp)
+			if action.TripBreaker {
+				halfOpen.consume()
+			} else {
+				halfOpen.release(ctx)
+			}
 			d.Breaker().RecordFailure(ctx, cand.ID, statusCode, errCode, errType, rp, cb)
 
 			if action.ShouldRetry && retryIdx < maxRetries && ctx.Err() == nil {
@@ -585,6 +611,9 @@ func (d Deps) executeNonStreamChain(ctx context.Context, svc resolvedService, ch
 			}
 			break
 		}
+	}
+	if lastErr == nil && sawCircuitDenial {
+		lastErr = circuitBreakerUnavailableError()
 	}
 	if lastErr == nil {
 		msg := "All upstream model candidates failed."
@@ -787,21 +816,21 @@ func writeBifrostError(w http.ResponseWriter, bifrostErr *schemas.BifrostError) 
 
 // PlaygroundResult 是管理台路由在线体验返回的完整实时执行报告。
 type PlaygroundResult struct {
-	RequestID         string          `json:"request_id"`
-	ModelServiceID    string          `json:"model_service_id"`
-	ModelServiceName  string          `json:"model_service_name"`
-	Reply             string          `json:"reply"`
-	ServedProvider    string          `json:"served_provider"`
-	ServedModel       string          `json:"served_model"`
-	InputTokens       int64           `json:"input_tokens"`
-	OutputTokens      int64           `json:"output_tokens"`
-	CachedTokens      int64           `json:"cached_tokens"`
-	ReasoningTokens   int64           `json:"reasoning_tokens"`
-	Cost              float64         `json:"cost"`
-	Currency          string          `json:"currency"`
-	TotalMS           int             `json:"total_ms"`
-	Attempts          []AttemptRecord `json:"attempts"`
-	Decision          RouteDecision   `json:"decision"`
+	RequestID        string          `json:"request_id"`
+	ModelServiceID   string          `json:"model_service_id"`
+	ModelServiceName string          `json:"model_service_name"`
+	Reply            string          `json:"reply"`
+	ServedProvider   string          `json:"served_provider"`
+	ServedModel      string          `json:"served_model"`
+	InputTokens      int64           `json:"input_tokens"`
+	OutputTokens     int64           `json:"output_tokens"`
+	CachedTokens     int64           `json:"cached_tokens"`
+	ReasoningTokens  int64           `json:"reasoning_tokens"`
+	Cost             float64         `json:"cost"`
+	Currency         string          `json:"currency"`
+	TotalMS          int             `json:"total_ms"`
+	Attempts         []AttemptRecord `json:"attempts"`
+	Decision         RouteDecision   `json:"decision"`
 }
 
 // ExecutePlayground 从管理台按指定路由策略发起真实测试调用，写入 route_playground 用量并记录完整决策轨迹。

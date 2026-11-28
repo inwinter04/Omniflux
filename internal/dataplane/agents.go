@@ -131,9 +131,6 @@ func (d Deps) ChatAgent(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusInternalServerError, "internal_error", "Failed to query agent.")
 		return
 	}
-	if !d.checkBudgets(w, r, keyCtx) {
-		return
-	}
 	agentID := uuid.MustParse(item.ID)
 	sessionID := uuid.Nil
 	if body.SessionID != "" {
@@ -213,6 +210,13 @@ func (d Deps) ChatAgent(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusConflict, "agent_model_unavailable", "No upstream model candidate matches the route policy constraints.", apiErrorOptions{Reason: "no_eligible_candidates"})
 		return
 	}
+	requestID := run.RunID
+	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(decision.Chain, estIn, estOut)) {
+		// 预算拦截发生在 pending usage 之前;必须显式定稿 run,避免遗留 running。
+		_ = d.FinishAgentRun(r.Context(), run, "failed", DebugResult{}, errors.New("Budget exceeded or unavailable."))
+		return
+	}
+	defer d.releaseBudget(context.WithoutCancel(r.Context()), requestID)
 	if err := d.recordPendingDecision(r.Context(), run.RunID, &keyCtx, nil, "agent_api", svc, decision); err != nil {
 		_ = d.FinishAgentRun(r.Context(), run, "failed", DebugResult{}, errors.New("Failed to record routing decision."))
 		apiError(w, http.StatusInternalServerError, "internal_error", "Failed to record routing decision.")

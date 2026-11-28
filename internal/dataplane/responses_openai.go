@@ -75,7 +75,15 @@ func (d Deps) Responses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	estOut := 2048
+	if bifrostReq.Params != nil && bifrostReq.Params.MaxOutputTokens != nil && *bifrostReq.Params.MaxOutputTokens > 0 {
+		estOut = *bifrostReq.Params.MaxOutputTokens
+	}
 	requestID := uuid.New()
+	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(decision.Chain, reqCtx.EstimatedInputTokens, estOut)) {
+		return
+	}
+	defer d.releaseBudget(context.WithoutCancel(r.Context()), requestID)
 	if err := d.recordPendingDecision(r.Context(), requestID, &keyCtx, nil, "api", svc, decision); err != nil {
 		writeProtocolError(w, r, http.StatusInternalServerError, "internal_error", "Failed to record routing decision.")
 		return
@@ -124,6 +132,8 @@ func (d Deps) handleResponsesStream(r *http.Request, w http.ResponseWriter, requ
 		return
 	}
 	defer winner.Cancel()
+	// 半开许可跟随 winner：成功/重开已消费，中断或未结论路径由此归还。
+	defer winner.HalfOpen.release(context.WithoutCancel(r.Context()))
 
 	flusher, ok := commitSSEHeaders(w)
 	if !ok {
@@ -288,7 +298,7 @@ func (d Deps) handleResponsesStream(r *http.Request, w http.ResponseWriter, requ
 			CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
 			LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "interrupted",
 		})
-		d.recordStreamInterruptedWithProtocol(r.Context(), requestID, winner.Candidate, attempts, start, firstTokenMS, snapshot, ClientProtocolOpenAIResponses)
+		d.recordStreamInterruptedWithProtocol(r.Context(), &keyCtx, requestID, winner.Candidate, attempts, start, firstTokenMS, snapshot, ClientProtocolOpenAIResponses)
 		return
 	}
 
@@ -321,6 +331,12 @@ func (d Deps) handleResponsesStream(r *http.Request, w http.ResponseWriter, requ
 	if streamErr != nil {
 		logStreamSummary("failed")
 		statusCode, errCode, errType, errMsg := extractBifrostErrorInfo(streamErr)
+		action := ClassifyAttemptOutcome(statusCode, errCode, errType, svc.Policy.RetryPolicy)
+		if action.TripBreaker {
+			winner.HalfOpen.consume()
+		} else {
+			winner.HalfOpen.release(r.Context())
+		}
 		d.Breaker().RecordFailure(r.Context(), winner.Candidate.ID, statusCode, errCode, errType, svc.Policy.RetryPolicy, svc.Policy.CircuitBreaker)
 		attempts = append(attempts, AttemptRecord{
 			CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
@@ -392,6 +408,10 @@ func (d Deps) ResponsesCompact(w http.ResponseWriter, r *http.Request) {
 
 	start := time.Now()
 	requestID := uuid.New()
+	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(decision.Chain, reqCtx.EstimatedInputTokens, 2048)) {
+		return
+	}
+	defer d.releaseBudget(context.WithoutCancel(r.Context()), requestID)
 	if err := d.recordPendingDecision(r.Context(), requestID, &keyCtx, nil, "api", svc, decision); err != nil {
 		writeProtocolError(w, r, http.StatusInternalServerError, "internal_error", "Failed to record routing decision.")
 		return

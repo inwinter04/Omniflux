@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/inwinter04/omniflux/internal/bifrostx"
+	"github.com/inwinter04/omniflux/internal/infra"
 	"github.com/inwinter04/omniflux/internal/vault"
 )
 
@@ -113,89 +114,101 @@ func (m *Manager) runAccountScheduler(ctx context.Context) {
 }
 
 func (m *Manager) runAccountTick(ctx context.Context) {
-	settings, err := m.LoadProviderHealthSettings(ctx)
-	if err != nil {
-		m.logger.Warn("load provider health check settings failed", "error", err)
-		return
-	}
-	if !settings.Enabled {
-		return
-	}
-	interval := time.Duration(settings.IntervalSeconds) * time.Second
-	now := time.Now()
-
-	rows, err := m.pool.Query(ctx, `
-		SELECT a.id, a.organization_id, s.last_checked_at
-		FROM provider_accounts a
-		LEFT JOIN provider_account_health_states s ON s.provider_account_id = a.id
-		WHERE a.status = 'active'
-		ORDER BY s.last_checked_at ASC NULLS FIRST
-	`)
-	if err != nil {
-		m.logger.Warn("query due provider accounts failed", "error", err)
-		return
-	}
-	defer rows.Close()
-
-	type target struct {
-		accountID uuid.UUID
-		orgID     uuid.UUID
-	}
-	due := []target{}
-	for rows.Next() {
-		var item target
-		var lastChecked *time.Time
-		if err := rows.Scan(&item.accountID, &item.orgID, &lastChecked); err != nil {
-			continue
+	// 整轮账号巡检持分布式租约，并等待 wg 完成；另一实例不会再重复探测同一批账号。
+	acquired, err := infra.TryWithAdvisoryLock(ctx, m.pool, "governance:account_scheduler", func(schedCtx context.Context) error {
+		settings, err := m.LoadProviderHealthSettings(schedCtx)
+		if err != nil {
+			m.logger.Warn("load provider health check settings failed", "error", err)
+			return nil
 		}
-		if lastChecked == nil || now.Sub(*lastChecked) >= interval {
-			due = append(due, item)
+		if !settings.Enabled {
+			return nil
 		}
-	}
-	if err := rows.Err(); err != nil || len(due) == 0 {
-		return
-	}
+		interval := time.Duration(settings.IntervalSeconds) * time.Second
+		now := time.Now()
 
-	sem := make(chan struct{}, 6)
-	var wg sync.WaitGroup
-	for _, item := range due {
-		m.schedMu.Lock()
-		if m.probingAccounts[item.accountID] {
-			m.schedMu.Unlock()
-			continue
+		rows, err := m.pool.Query(schedCtx, `
+			SELECT a.id, a.organization_id, s.last_checked_at
+			FROM provider_accounts a
+			LEFT JOIN provider_account_health_states s ON s.provider_account_id = a.id
+			WHERE a.status = 'active'
+			ORDER BY s.last_checked_at ASC NULLS FIRST
+		`)
+		if err != nil {
+			m.logger.Warn("query due provider accounts failed", "error", err)
+			return nil
 		}
-		m.probingAccounts[item.accountID] = true
-		m.schedMu.Unlock()
+		defer rows.Close()
 
-		wg.Add(1)
-		go func(t target) {
-			defer wg.Done()
-			defer func() {
-				m.schedMu.Lock()
-				delete(m.probingAccounts, t.accountID)
+		type target struct {
+			accountID uuid.UUID
+			orgID     uuid.UUID
+		}
+		due := []target{}
+		for rows.Next() {
+			var item target
+			var lastChecked *time.Time
+			if err := rows.Scan(&item.accountID, &item.orgID, &lastChecked); err != nil {
+				continue
+			}
+			if lastChecked == nil || now.Sub(*lastChecked) >= interval {
+				due = append(due, item)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(due) == 0 {
+			return nil
+		}
+
+		sem := make(chan struct{}, 6)
+		var wg sync.WaitGroup
+		for _, item := range due {
+			m.schedMu.Lock()
+			if m.probingAccounts[item.accountID] {
 				m.schedMu.Unlock()
-			}()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				return
+				continue
 			}
-			// 微小随机抖动避免多个同厂商账号同毫秒打向上游。
-			jitter := time.Duration(rand.IntN(400)) * time.Millisecond
-			select {
-			case <-time.After(jitter):
-			case <-ctx.Done():
-				return
-			}
-			probeCtx, cancel := context.WithTimeout(ctx, time.Duration(settings.TimeoutSeconds+5)*time.Second)
-			defer cancel()
-			if _, err := m.probeAccountWithSettings(probeCtx, t.orgID, t.accountID, "auto", settings); err != nil && !errors.Is(err, context.Canceled) {
-				m.logger.Warn("auto probe provider account failed", "account_id", t.accountID, "error", err)
-			}
-		}(item)
+			m.probingAccounts[item.accountID] = true
+			m.schedMu.Unlock()
+
+			wg.Add(1)
+			go func(t target) {
+				defer wg.Done()
+				defer func() {
+					m.schedMu.Lock()
+					delete(m.probingAccounts, t.accountID)
+					m.schedMu.Unlock()
+				}()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-schedCtx.Done():
+					return
+				}
+				// 微小随机抖动避免多个同厂商账号同毫秒打向上游。
+				jitter := time.Duration(rand.IntN(400)) * time.Millisecond
+				select {
+				case <-time.After(jitter):
+				case <-schedCtx.Done():
+					return
+				}
+				probeCtx, cancel := context.WithTimeout(schedCtx, time.Duration(settings.TimeoutSeconds+5)*time.Second)
+				defer cancel()
+				if _, err := m.probeAccountWithSettings(probeCtx, t.orgID, t.accountID, "auto", settings); err != nil && !errors.Is(err, context.Canceled) {
+					m.logger.Warn("auto probe provider account failed", "account_id", t.accountID, "error", err)
+				}
+			}(item)
+		}
+		wg.Wait()
+		return nil
+	})
+	if err != nil && ctx.Err() == nil {
+		m.logger.Warn("account scheduler advisory lock round failed", "error", err)
+	} else if !acquired {
+		m.logger.Debug("account scheduler round skipped; another replica owns lease")
 	}
-	wg.Wait()
 }
 
 // ProbeAccount runs an immediate connectivity/credential probe for one provider account and persists the outcome.

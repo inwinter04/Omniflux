@@ -3,6 +3,7 @@ package httpx
 import (
 	"context"
 	"errors"
+	"math/big"
 	"net/http"
 	"strings"
 	"time"
@@ -20,16 +21,18 @@ var allowedBudgetScopes = map[string]bool{
 }
 
 type budgetResponse struct {
-	ID          string    `json:"id"`
-	ScopeType   string    `json:"scope_type"`
-	ScopeID     string    `json:"scope_id"`
-	ScopeName   string    `json:"scope_name"`
-	WindowStart time.Time `json:"window_start"`
-	WindowEnd   time.Time `json:"window_end"`
-	LimitAmount string    `json:"limit_amount"`
-	SpentAmount string    `json:"spent_amount"`
-	Currency    string    `json:"currency"`
-	Exceeded    bool      `json:"exceeded"`
+	ID              string    `json:"id"`
+	ScopeType       string    `json:"scope_type"`
+	ScopeID         string    `json:"scope_id"`
+	ScopeName       string    `json:"scope_name"`
+	WindowStart     time.Time `json:"window_start"`
+	WindowEnd       time.Time `json:"window_end"`
+	LimitAmount     string    `json:"limit_amount"`
+	SpentAmount     string    `json:"spent_amount"`
+	ReservedAmount  string    `json:"reserved_amount"`
+	RemainingAmount string    `json:"remaining_amount"`
+	Currency        string    `json:"currency"`
+	Exceeded        bool      `json:"exceeded"`
 }
 
 type createBudgetRequest struct {
@@ -82,7 +85,7 @@ func (d ServerDeps) Budgets(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := d.Pool.Query(r.Context(), `
 		SELECT id, scope_type, scope_id, window_start, window_end,
-		       limit_amount::text, spent_amount::text, currency
+		       limit_amount::text, spent_amount::text, reserved_amount::text, currency
 		FROM budget_windows
 		WHERE organization_id = $1
 		ORDER BY window_start DESC, updated_at DESC
@@ -97,14 +100,15 @@ func (d ServerDeps) Budgets(w http.ResponseWriter, r *http.Request) {
 		var item budgetResponse
 		var id, scopeID uuid.UUID
 		if err := rows.Scan(&id, &item.ScopeType, &scopeID, &item.WindowStart, &item.WindowEnd,
-			&item.LimitAmount, &item.SpentAmount, &item.Currency); err != nil {
+			&item.LimitAmount, &item.SpentAmount, &item.ReservedAmount, &item.Currency); err != nil {
 			d.Logger.Error("scan budget failed", "error", err)
 			adminError(w, http.StatusInternalServerError, "BUDGET_LIST_FAILED", "failed-to-query-budgets", nil)
 			return
 		}
 		item.ID = id.String()
 		item.ScopeID = scopeID.String()
-		item.Exceeded = amountCompare(item.SpentAmount, item.LimitAmount) >= 0
+		item.Exceeded = budgetUsedExceedsLimit(item.LimitAmount, item.SpentAmount, item.ReservedAmount)
+		item.RemainingAmount = budgetRemainingAmount(item.LimitAmount, item.SpentAmount, item.ReservedAmount)
 		list = append(list, item)
 	}
 	rows.Close()
@@ -120,6 +124,44 @@ func (d ServerDeps) Budgets(w http.ResponseWriter, r *http.Request) {
 		list[i].ScopeName = name
 	}
 	adminOK(w, list)
+}
+
+// budgetUsedExceedsLimit 按 spent + reserved 判定预算是否已触及上限。
+func budgetUsedExceedsLimit(limit, spent, reserved string) bool {
+	limitN, err := parseBudgetAmount(limit)
+	if err != nil {
+		return false
+	}
+	usedN, err := parseBudgetAmount(spent)
+	if err != nil {
+		return false
+	}
+	reservedN, err := parseBudgetAmount(reserved)
+	if err != nil {
+		return false
+	}
+	return usedN.Add(usedN, reservedN).Cmp(limitN) >= 0
+}
+
+// budgetRemainingAmount 返回 limit - spent - reserved,负值归零。
+func budgetRemainingAmount(limit, spent, reserved string) string {
+	limitN, err := parseBudgetAmount(limit)
+	if err != nil {
+		return "0.00000000"
+	}
+	usedN, err := parseBudgetAmount(spent)
+	if err != nil {
+		return limitN.FloatString(8)
+	}
+	reservedN, err := parseBudgetAmount(reserved)
+	if err != nil {
+		return limitN.FloatString(8)
+	}
+	remaining := new(big.Rat).Sub(limitN, usedN.Add(usedN, reservedN))
+	if remaining.Sign() < 0 {
+		remaining.SetInt64(0)
+	}
+	return remaining.FloatString(8)
 }
 
 // CreateBudget 创建预算窗口;scope 必须属于当前组织,时间窗必须有效。

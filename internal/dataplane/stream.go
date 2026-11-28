@@ -101,6 +101,8 @@ func (d Deps) handleStreamChain(r *http.Request, w http.ResponseWriter, requestI
 
 	attempts := make([]AttemptRecord, 0, len(decision.Chain))
 	skipAccounts := make(map[string]bool)
+	sawCircuitDenial := false
+	var winnerGuard halfOpenAttempt
 	var (
 		winningCand   candidate
 		winningStream chan *schemas.BifrostStreamChunk
@@ -111,7 +113,7 @@ func (d Deps) handleStreamChain(r *http.Request, w http.ResponseWriter, requestI
 		lastTTFT      bool
 		clientAborted bool
 	)
-	recordTTFT := func(cand candidate, attemptMS, retryIdx int) bool {
+	recordTTFT := func(cand candidate, attemptMS, retryIdx int, guard halfOpenAttempt) bool {
 		lastTTFT = true
 		lastErr = &schemas.BifrostError{
 			StatusCode: intPtr(http.StatusGatewayTimeout),
@@ -119,6 +121,7 @@ func (d Deps) handleStreamChain(r *http.Request, w http.ResponseWriter, requestI
 			Error:      &schemas.ErrorField{Code: stringPtr("ttft_timeout"), Message: "Upstream did not return the first token within first_token_timeout_ms."},
 		}
 		action := ClassifyAttemptOutcome(http.StatusGatewayTimeout, "ttft_timeout", "first_token_timeout", rp)
+		guard.consume()
 		d.Breaker().RecordFailure(r.Context(), cand.ID, http.StatusGatewayTimeout, "ttft_timeout", "first_token_timeout", rp, cb)
 		attempts = append(attempts, AttemptRecord{
 			CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
@@ -161,6 +164,19 @@ candidateLoop:
 
 		maxRetries := rp.MaxRetriesPerCandidate
 		for retryIdx := 0; retryIdx <= maxRetries; retryIdx++ {
+			allowed, isHalfOpen, halfOpen := acquireHalfOpenAttempt(r.Context(), d.Breaker(), cand.ID, cb)
+			if !allowed {
+				sawCircuitDenial = true
+				outcome := "circuit_open"
+				if isHalfOpen {
+					outcome = "circuit_half_open_saturated"
+				}
+				attempts = append(attempts, AttemptRecord{
+					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
+					RetryCount: retryIdx, Outcome: outcome,
+				})
+				break
+			}
 			attemptStart := time.Now()
 			ctrl := newStreamAttemptControl(r.Context(), preCommitTimeout)
 			bctx := schemas.NewBifrostContext(ctrl.ctx, schemas.NoDeadline)
@@ -186,11 +202,12 @@ candidateLoop:
 				ctrl.cancel()
 				attemptMS := int(time.Since(attemptStart).Milliseconds())
 				if r.Context().Err() != nil {
+					halfOpen.release(r.Context())
 					clientAborted = true
 					break candidateLoop
 				}
 				if wasTTFT {
-					if !recordTTFT(cand, attemptMS, retryIdx) {
+					if !recordTTFT(cand, attemptMS, retryIdx, halfOpen) {
 						break candidateLoop
 					}
 					break
@@ -200,6 +217,11 @@ candidateLoop:
 					d.OnTransportError(logicalProviderName(cand.Provider))
 				}
 				action := ClassifyAttemptOutcome(statusCode, errCode, errType, rp)
+				if action.TripBreaker {
+					halfOpen.consume()
+				} else {
+					halfOpen.release(r.Context())
+				}
 				d.Breaker().RecordFailure(r.Context(), cand.ID, statusCode, errCode, errType, rp, cb)
 				lastErr = bifrostErr
 				lastTTFT = false
@@ -236,13 +258,14 @@ candidateLoop:
 			attemptMS := int(time.Since(attemptStart).Milliseconds())
 
 			if r.Context().Err() != nil {
+				halfOpen.release(r.Context())
 				ctrl.cancel()
 				clientAborted = true
 				break candidateLoop
 			}
 			if wasTTFT {
 				ctrl.cancel()
-				if !recordTTFT(cand, attemptMS, retryIdx) {
+				if !recordTTFT(cand, attemptMS, retryIdx, halfOpen) {
 					break candidateLoop
 				}
 				break
@@ -256,6 +279,11 @@ candidateLoop:
 					d.OnTransportError(logicalProviderName(cand.Provider))
 				}
 				action := ClassifyAttemptOutcome(statusCode, errCode, errType, rp)
+				if action.TripBreaker {
+					halfOpen.consume()
+				} else {
+					halfOpen.release(r.Context())
+				}
 				d.Breaker().RecordFailure(r.Context(), cand.ID, statusCode, errCode, errType, rp, cb)
 				attempts = append(attempts, AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
@@ -279,6 +307,7 @@ candidateLoop:
 					Type:       stringPtr("upstream_error"),
 					Error:      &schemas.ErrorField{Message: "Upstream stream closed before producing content."},
 				}
+				halfOpen.consume()
 				d.Breaker().RecordFailure(r.Context(), cand.ID, http.StatusBadGateway, "", "upstream_error", rp, cb)
 				attempts = append(attempts, AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
@@ -292,6 +321,7 @@ candidateLoop:
 			}
 
 			// 首个有效内容已经就绪：锁定当前候选并退出尝试循环，开始 SSE 流式提交。
+			winnerGuard = halfOpen
 			winningCand = cand
 			winningStream = stream
 			firstResp = resp
@@ -302,13 +332,17 @@ candidateLoop:
 	}
 
 	if clientAborted {
-		d.recordStreamInterrupted(r.Context(), requestID, winningCand, attempts, start, nil, usageSnapshot{})
+		winnerGuard.release(r.Context())
+		d.recordStreamInterrupted(r.Context(), keyCtx, requestID, winningCand, attempts, start, nil, usageSnapshot{})
 		if observer != nil {
 			observer.onComplete("interrupted", DebugResult{TotalMS: int(time.Since(start).Milliseconds())}, nil)
 		}
 		return
 	}
 	if firstResp == nil || winningStream == nil {
+		if lastErr == nil && sawCircuitDenial {
+			lastErr = circuitBreakerUnavailableError()
+		}
 		if lastErr == nil {
 			lastErr = &schemas.BifrostError{
 				StatusCode: intPtr(http.StatusBadGateway),
@@ -333,6 +367,7 @@ candidateLoop:
 		writeBifrostError(w, lastErr)
 		return
 	}
+	defer winnerGuard.release(context.WithoutCancel(r.Context()))
 	defer cancelWinner()
 
 	flusher, ok := w.(http.Flusher)
@@ -445,7 +480,7 @@ candidateLoop:
 			CandidateID: winningCand.ID, Provider: winningCand.Provider, UpstreamModel: winningCand.UpstreamModel,
 			LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "interrupted",
 		})
-		d.recordStreamInterrupted(r.Context(), requestID, winningCand, attempts, start, firstTokenMS, snapshot)
+		d.recordStreamInterrupted(r.Context(), keyCtx, requestID, winningCand, attempts, start, firstTokenMS, snapshot)
 		if observer != nil {
 			observer.onComplete("interrupted", DebugResult{
 				Response: content.String(), Provider: servedProvider, UpstreamModel: servedModel,
@@ -460,6 +495,12 @@ candidateLoop:
 	if streamErr != nil {
 		// 首内容发出后发生中断错误：仅按 OpenAI SSE 错误事件终止流，绝不跨候选重放。
 		statusCode, errCode, errType, errMsg := extractBifrostErrorInfo(streamErr)
+		action := ClassifyAttemptOutcome(statusCode, errCode, errType, rp)
+		if action.TripBreaker {
+			winnerGuard.consume()
+		} else {
+			winnerGuard.release(r.Context())
+		}
 		d.Breaker().RecordFailure(r.Context(), winningCand.ID, statusCode, errCode, errType, rp, cb)
 		attempts = append(attempts, AttemptRecord{
 			CandidateID: winningCand.ID, Provider: winningCand.Provider, UpstreamModel: winningCand.UpstreamModel,
@@ -488,6 +529,7 @@ candidateLoop:
 		return
 	}
 
+	winnerGuard.consume()
 	d.Breaker().RecordSuccess(r.Context(), winningCand.ID)
 	if svc.Policy.SessionAffinity.Enabled && decision.SessionKey != "" && winningCand.ID != "" {
 		d.Affinity().Set(context.WithoutCancel(r.Context()), svc.ID.String(), decision.SessionKey, winningCand.ID,
@@ -510,14 +552,41 @@ candidateLoop:
 			TotalTokens:      int(snapshot.InputTokens + snapshot.OutputTokens),
 		},
 	}
-	if payload, err := json.Marshal(final); err == nil {
-		_ = writeEvent(payload)
+	cost := winningCand.costForUsage(snapshot)
+	if payload, err := json.Marshal(final); err != nil {
+		d.recordStreamInterrupted(context.WithoutCancel(r.Context()), keyCtx, requestID, winningCand, attempts, start, firstTokenMS, snapshot)
+		d.Logger.Warn("marshal final stream usage failed", "request_id", requestID, "error", err)
+		return
+	} else if !writeEvent(payload) {
+		// 客户端已断开时,最终 usage 已经发出;按观测 Token 计费并走 interrupted 结算。
+		d.recordStreamInterrupted(context.WithoutCancel(r.Context()), keyCtx, requestID, winningCand, attempts, start, firstTokenMS, snapshot)
+		if observer != nil {
+			observer.onComplete("interrupted", DebugResult{
+				Response: content.String(), Provider: servedProvider, UpstreamModel: servedModel,
+				InputTokens: snapshot.InputTokens, OutputTokens: snapshot.OutputTokens,
+				CachedTokens: snapshot.CachedTokens, ReasoningTokens: snapshot.ReasoningTokens,
+				Cost: cost, Currency: currencyOf(winningCand), FirstTokenMS: firstTokenMS,
+				TotalMS: int(time.Since(start).Milliseconds()),
+			}, nil)
+		}
+		return
 	}
-	_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	if _, err := w.Write([]byte("data: [DONE]\n\n")); err != nil {
+		d.recordStreamInterrupted(context.WithoutCancel(r.Context()), keyCtx, requestID, winningCand, attempts, start, firstTokenMS, snapshot)
+		if observer != nil {
+			observer.onComplete("interrupted", DebugResult{
+				Response: content.String(), Provider: servedProvider, UpstreamModel: servedModel,
+				InputTokens: snapshot.InputTokens, OutputTokens: snapshot.OutputTokens,
+				CachedTokens: snapshot.CachedTokens, ReasoningTokens: snapshot.ReasoningTokens,
+				Cost: cost, Currency: currencyOf(winningCand), FirstTokenMS: firstTokenMS,
+				TotalMS: int(time.Since(start).Milliseconds()),
+			}, nil)
+		}
+		return
+	}
 	flusher.Flush()
 
 	total := int(time.Since(start).Milliseconds())
-	cost := winningCand.costForUsage(snapshot)
 	store := usageStore{pool: d.Pool, fxRates: d.fxRatesSnapshot()}
 	if err := store.finalize(context.WithoutCancel(r.Context()), requestID, finalUsage{
 		State:               "success",
@@ -553,9 +622,13 @@ candidateLoop:
 	}
 }
 
-func (d Deps) recordStreamInterrupted(ctx context.Context, requestID uuid.UUID, winningCand candidate,
+func (d Deps) recordStreamInterrupted(ctx context.Context, keyCtx *apiKeyContext, requestID uuid.UUID, winningCand candidate,
 	attempts []AttemptRecord, start time.Time, firstTokenMS *int, snapshot usageSnapshot) {
 	total := int(time.Since(start).Milliseconds())
+	cost := 0.0
+	if snapshot.hasTokens() && winningCand.ID != "" {
+		cost = winningCand.costForUsage(snapshot)
+	}
 	store := usageStore{pool: d.Pool, fxRates: d.fxRatesSnapshot()}
 	if err := store.finalize(context.WithoutCancel(ctx), requestID, finalUsage{
 		State:               "interrupted",
@@ -569,12 +642,21 @@ func (d Deps) recordStreamInterrupted(ctx context.Context, requestID uuid.UUID, 
 		CachedTokens:        snapshot.CachedTokens,
 		CacheCreationTokens: snapshot.CacheCreationTokens,
 		ReasoningTokens:     snapshot.ReasoningTokens,
+		Cost:                cost,
 		Currency:            currencyOf(winningCand),
 		UsageSource:         stringPtrNil("computed", snapshot.hasTokens()),
 		AttemptTrail:        attemptTrailFromRecords(attempts),
 	}); err != nil {
 		d.Logger.Warn("finalize interrupted usage failed", "request_id", requestID, "error", err)
 	}
+	if keyCtx == nil {
+		return
+	}
+	if cost > 0 {
+		d.settleBudget(context.WithoutCancel(ctx), *keyCtx, requestID, cost, currencyOf(winningCand))
+		return
+	}
+	d.releaseBudget(context.WithoutCancel(ctx), requestID)
 }
 
 func errorTypeOf(err *schemas.BifrostError) string {
