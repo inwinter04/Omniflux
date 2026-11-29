@@ -10,7 +10,7 @@ Review these infrastructure and hardware recommendations before deploying Omnifl
 | **Node.js** | 20+ | 22 LTS | Building the Vue 3 management console. |
 | **pnpm** | 10.5+ | 12.18+ | Frontend package manager. |
 | **PostgreSQL** | 16+ | 17 (Alpine / Managed RDS) | Primary database for metadata, encrypted keys, and logs. |
-| **Redis** | 7.0+ | 8.0+ | Distributed rate limiting and sliding window counters. |
+| **Redis** | 7.0+ | 8.0+ | Distributed fixed-window rate limits. |
 | **Docker** | 20.10+ | Latest Docker CE | Recommended container runtime. |
 
 ## Sizing Guidelines
@@ -39,5 +39,6 @@ Omniflux supports two or more nodes sharing the same PostgreSQL and Redis. These
 
 - **Provider configuration reload**: Configuration writes atomically increment `config_state.version` and publish PostgreSQL `LISTEN/NOTIFY`; each replica also polls every 5 seconds as a fallback.
 - **Maintenance leases**: Proxy probing, account probing, background maintenance, and FX auto-sync use PostgreSQL advisory locks. Only one replica performs the global write or external API call for a cycle, while each replica still refreshes its own metrics.
+- **Alert delivery lease**: `alert_outbox` dispatch also uses a PostgreSQL advisory-lock lease, so due `pending` deliveries are processed by only one replica at a time.
 - **Proxy switching**: Active-proxy switches for one provider serialize through a transaction-scoped advisory lock and expected-source check. Concurrent switches produce only one `proxy_failover_events` row and atomically bump the config version in the same transaction.
 - **Distributed circuit breaking**: Candidate breaker state lives in Redis hashes. Lua scripts atomically maintain failure counts, cooldown transitions, and `half_open_max_calls` probes. If Redis is briefly unavailable, an instance falls back to an equivalent local state machine and exposes a fallback metric; new calls return to shared state after Redis recovers.

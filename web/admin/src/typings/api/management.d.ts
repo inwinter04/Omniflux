@@ -1276,6 +1276,9 @@ declare namespace Api {
       reserved_amount: string;
       remaining_amount: string;
       currency: string;
+      soft_threshold_percent?: number | null;
+      soft_action: 'alert' | 'downgrade_cost';
+      soft_threshold_reached: boolean;
       exceeded: boolean;
     }
 
@@ -1286,6 +1289,67 @@ declare namespace Api {
       window_end: string;
       limit_amount: string;
       currency?: string;
+      soft_threshold_percent?: number | null;
+      soft_action?: 'alert' | 'downgrade_cost';
+    }
+
+    interface UpdateBudgetParams {
+      limit_amount: string;
+      soft_threshold_percent?: number | null;
+      soft_action?: 'alert' | 'downgrade_cost';
+    }
+
+    interface AlertRules {
+      budget_soft_enabled: boolean;
+      budget_hard_enabled: boolean;
+      provider_unhealthy_enabled: boolean;
+      provider_unhealthy_consecutive: number;
+      proxy_failover_enabled: boolean;
+      circuit_breaker_enabled: boolean;
+      upstream_low_balance_enabled: boolean;
+      upstream_low_balance_threshold: string;
+      updated_at?: string;
+    }
+
+    interface AlertChannel {
+      id: string;
+      name: string;
+      channel_type: 'email' | 'webhook';
+      enabled: boolean;
+      target: string;
+      has_secret: boolean;
+      created_at: string;
+      updated_at: string;
+    }
+
+    interface CreateAlertChannelParams {
+      name: string;
+      channel_type: 'email' | 'webhook';
+      enabled: boolean;
+      target: string;
+      secret?: string;
+    }
+
+    interface UpdateAlertChannelParams {
+      name?: string;
+      enabled?: boolean;
+      target?: string;
+      /** Omit keeps the stored secret; an empty string clears it */
+      secret?: string;
+    }
+
+    interface AlertDelivery {
+      id: string;
+      event_type: string;
+      severity: 'info' | 'warning' | 'critical';
+      state: 'pending' | 'sent' | 'failed';
+      attempts: number;
+      max_attempts: number;
+      channel_id: string;
+      channel_name: string;
+      last_error: string | null;
+      sent_at: string | null;
+      created_at: string;
     }
 
     interface ProviderTestResult {

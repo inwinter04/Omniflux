@@ -199,6 +199,7 @@ func (d Deps) ChatAgent(w http.ResponseWriter, r *http.Request) {
 		Source:                "agent_api",
 		KeywordText:           textSample,
 	}
+	d.applyBudgetSoftDowngrade(r.Context(), keyCtx, &reqCtx)
 	scores := d.loadCandidateHealthWithBreaker(r.Context(), keyCtx.OrganizationID, svc.Candidates, svc.Policy.CircuitBreaker)
 	var rr uint64
 	if svc.Policy.Strategy == StrategyRoundRobin {

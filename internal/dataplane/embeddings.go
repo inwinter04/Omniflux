@@ -93,7 +93,9 @@ func (d Deps) Embeddings(w http.ResponseWriter, r *http.Request) {
 	if svc.Policy.Strategy == StrategyRoundRobin {
 		rr = d.Breaker().NextRoundRobin(r.Context(), svc.ID.String())
 	}
-	decision := EvaluateRoute(svc.Candidates, svc.Policy, RouteContext{Source: "api"}, scores, d.fxRatesSnapshot(), rr)
+	reqCtx := RouteContext{Source: "api"}
+	d.applyBudgetSoftDowngrade(r.Context(), keyCtx, &reqCtx)
+	decision := EvaluateRoute(svc.Candidates, svc.Policy, reqCtx, scores, d.fxRatesSnapshot(), rr)
 	chain := decision.Chain
 	if len(chain) == 0 {
 		apiError(w, http.StatusNotFound, "no_eligible_candidates", "No upstream model candidate matches the route policy constraints.", apiErrorOptions{Reason: "no_eligible_candidates", Param: "model", Params: map[string]any{"model": meta.Model}})

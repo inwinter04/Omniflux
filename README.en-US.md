@@ -28,12 +28,15 @@ Starting from v0.1.0, Omniflux is in a stabilization phase; breaking changes to 
 ## Features
 
 - **Unified model services** — separate business-facing logical models from provider deployments, with plan/region presets, automatic model discovery and batch selection, platform-level proxy governance with shared or provider-specific outbound proxies, organization/department/project grants, independent status controls, and multidimensional health insights.
-- **Balance and cost governance** — declare each model service's settlement currency, aggregate USD, CNY and other currencies separately, preserve original balance units, and keep quota-window usage and reset times distinct from monetary balances.
-- **Governed routing** — select candidates using hard constraints plus cost, quality, latency, and reliability scores.
+- **Multi-protocol multimodal gateway** — expose OpenAI Responses/Chat, Anthropic Messages, Gemini Native, and Embeddings with image/PDF input, tool calls, cross-protocol fallback, and SSE streaming.
+- **Balance and cost governance** — record a settlement currency on each candidate, meter and aggregate USD, CNY, and other currencies independently, preserve original balance units, and keep quota-window usage and reset times distinct from monetary balances.
+- **Governed routing** — select candidates using hard constraints plus cost, quality, latency, and reliability scores, with conditional rules, retries, circuit breaking, and fallback.
+- **Session affinity and orchestration** — pin consecutive requests to a stable candidate to protect KV caches; `auto_orchestrator` moves between cost and capability tiers across session phases.
 - **Multi-tenant & fine-grained RBAC governance** — organize departments, projects, applications, users, custom permission group presets, per-user Allow/Deny overrides, zero-permission `pending` guest isolation, and API keys.
 - **Metering and attribution** — attribute requests, tokens, and cost to projects, applications, keys, providers, and models.
+- **Soft budgets and proactive alerts** — enforce soft thresholds and low-cost preference, and deliver budget, provider, proxy, and circuit events through a transactional Email/Webhook outbox.
 - **Auditable decisions** — retain administrative actions, sign-in events, and policy decisions.
-- **Operational visibility** — liveness/readiness probes, structured logs, and Prometheus metrics.
+- **Operational visibility** — liveness/readiness probes, structured logs, Prometheus metrics, and OpenTelemetry traces.
 - **Enterprise asset governance** — immutable PromptTemplate versions, publishing, rollback, organization/department/project grants, Markdown editing, real model debugging, multi-model comparison, evaluation sets, and invocation audits.
 - **Agent conversation runtime** — pin prompt versions and model settings, with persistent multi-turn sessions, streaming debugging, API-key invocation, version-pinned conversations, run history, and token/cost/latency attribution.
 - **Modern admin console** — Vue 3, TypeScript, Naive UI, SoybeanAdmin, and server-backed sessions.
@@ -91,15 +94,30 @@ A platform administrator can enable public registration under **System → Syste
 
 ## Data plane API
 
-Business systems call OpenAI-compatible endpoints with an API key (`Authorization: Bearer`):
+Business systems call the unified multi-protocol API with an API key:
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /v1/models` | Available model services |
-| `POST /v1/chat/completions` | Chat completions (streaming supported) |
-| `POST /v1/embeddings` | Embeddings |
+| `GET /v1/models` | Authorized concrete models and explicitly exposed smart-router entries |
+| `GET /v1/quota` | Query API Key quota and 30-day usage |
+| `POST /v1/chat/completions` | OpenAI Chat Completions (multimodal and SSE) |
+| `POST /v1/responses` | OpenAI Responses (multimodal, tools, and SSE) |
+| `POST /v1/responses/compact` | OpenAI Responses context compaction |
+| `POST /v1/messages` | Anthropic Messages (multimodal and SSE) |
+| `POST /v1/messages/count_tokens` | Anthropic token-count preflight |
+| `GET /v1beta/models` | Gemini Native model discovery |
+| `POST /v1beta/models/{model}:generateContent` | Gemini Native non-streaming generation |
+| `POST /v1beta/models/{model}:streamGenerateContent` | Gemini Native streaming generation |
+| `POST /v1beta/models/{model}:countTokens` | Gemini Native token counting |
+| `POST /v1/embeddings` | Text embeddings |
+| `GET /v1/prompt-templates` | List published prompt templates |
+| `GET /v1/prompt-templates/{name}` | Retrieve a published prompt template |
+| `POST /v1/prompt-templates/{name}/render` | Render a template without invoking a model |
+| `GET /v1/agents` | List published agents |
+| `GET /v1/agents/{name}` | Retrieve a published agent |
+| `POST /v1/agents/{name}/chat/completions` | Run a multi-turn Agent conversation (streaming supported) |
 
-Routing applies hard constraints, then priority groups, then cost/quality/latency/reliability scoring with fallback; every call is metered with decision records, budgets and per-key rate limits enforced. See the [docs site · Data plane API](https://inwinter04.github.io/Omniflux/en/reference/dataplane-api).
+The Admin Console generates multi-protocol client snippets and supports one-click import into CC Switch. Routing applies hard constraints, then priority groups, then cost/quality/latency/reliability scoring with fallback; every call is metered with decision records, budgets and per-key rate limits enforced. See the [docs site · Data plane API](https://inwinter04.github.io/Omniflux/en/reference/dataplane-api).
 
 The full admin API reference is on the [docs site · Admin API](https://inwinter04.github.io/Omniflux/en/reference/admin-api).
 

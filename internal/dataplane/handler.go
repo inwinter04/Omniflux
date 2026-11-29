@@ -3,13 +3,16 @@ package dataplane
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/inwinter04/omniflux/internal/alerts"
 	"github.com/inwinter04/omniflux/internal/bifrostx"
 	"github.com/inwinter04/omniflux/internal/fx"
 )
@@ -37,6 +40,7 @@ type Deps struct {
 	FX                    *fx.Service
 	APIKeyPepper          string
 	BudgetFailOpen        bool
+	Alerts                *alerts.Service
 	OnTransportError      func(providerKey string)
 	QueryUpstreamBalances func(ctx context.Context, orgID, projectID uuid.UUID) ([]UpstreamQuotaItem, error)
 	Streams               *StreamTracker
@@ -44,6 +48,46 @@ type Deps struct {
 	rateLimiter *rateLimiter
 	breaker     *CandidateBreaker
 	affinity    *sessionAffinityStore
+}
+
+// SetCircuitOpenAlert 装配熔断开启回调;回调先查候选组织,再写入隔离的告警事件。
+func (d *Deps) SetCircuitOpenAlert(service *alerts.Service) {
+	if service == nil {
+		return
+	}
+	d.Breaker().OnCircuitOpen = func(ctx context.Context, candidateID string, failures int, cooldownUntil time.Time) {
+		candidateUUID, err := uuid.Parse(candidateID)
+		if err != nil {
+			return
+		}
+		var orgID uuid.UUID
+		err = d.Pool.QueryRow(ctx, `
+			SELECT ms.organization_id
+			FROM model_candidates mc
+			JOIN model_services ms ON ms.id = mc.model_service_id
+			WHERE mc.id = $1
+		`, candidateUUID).Scan(&orgID)
+		if err != nil {
+			d.Logger.Warn("query circuit breaker alert organization failed", "candidate_id", candidateID, "error", err)
+			return
+		}
+		event := alerts.Event{
+			OrganizationID: orgID,
+			EventType:      "circuit_breaker.open",
+			Severity:       "critical",
+			DedupeKey:      fmt.Sprintf("cb_open:%s:%d", candidateID, cooldownUntil.UnixMilli()),
+			Title:          "Model candidate circuit opened",
+			Summary: fmt.Sprintf("Candidate %s opened its circuit after %d failures and will cool down until %s.",
+				candidateID, failures, cooldownUntil.UTC().Format(time.RFC3339)),
+			Metadata: map[string]any{
+				"candidate_id": candidateID, "failures": failures,
+				"cooldown_until": cooldownUntil.UTC().Format(time.RFC3339),
+			},
+		}
+		if err := service.Enqueue(ctx, event); err != nil {
+			d.Logger.Warn("enqueue circuit breaker alert failed", "candidate_id", candidateID, "error", err)
+		}
+	}
 }
 
 // SetRateLimit 配置基础限流、候选短期熔断与粘性会话共享的 Redis 客户端。

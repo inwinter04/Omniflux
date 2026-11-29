@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	"github.com/inwinter04/omniflux/internal/alerts"
 	"github.com/inwinter04/omniflux/internal/bifrostx"
 	"github.com/inwinter04/omniflux/internal/infra"
 	"github.com/inwinter04/omniflux/internal/vault"
@@ -130,6 +131,7 @@ type Manager struct {
 	pool      *pgxpool.Pool
 	masterKey []byte
 	logger    *slog.Logger
+	alerts    *alerts.Service
 
 	engineMu sync.RWMutex
 	engine   *bifrostx.Engine
@@ -157,6 +159,10 @@ func NewManager(pool *pgxpool.Pool, masterKey []byte, logger *slog.Logger, engin
 		probingProviders: make(map[string]bool),
 		probingAccounts:  make(map[uuid.UUID]bool),
 	}
+}
+
+func (m *Manager) SetAlerts(service *alerts.Service) {
+	m.alerts = service
 }
 
 func (m *Manager) SetEngine(engine *bifrostx.Engine) {
@@ -868,6 +874,56 @@ func (m *Manager) currentProxySummary(ctx context.Context, providerKey string) (
 	}
 	return summary, nil
 }
+
+// enqueueProxyFailoverAlert 查询 providerKey 当前关联的活跃组织,并为每个组织写入一次通知。
+func (m *Manager) enqueueProxyFailoverAlert(ctx context.Context, event FailoverEvent) {
+	if m.alerts == nil || event.ID == "" {
+		return
+	}
+	alertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	go func() {
+		defer cancel()
+		rows, err := m.pool.Query(alertCtx, `
+			SELECT DISTINCT organization_id
+			FROM provider_accounts
+			WHERE provider = $1 AND status = 'active'
+		`, event.ProviderKey)
+		if err != nil {
+			m.logger.Warn("query proxy failover alert organizations failed", "error", err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var orgID uuid.UUID
+			if err := rows.Scan(&orgID); err != nil {
+				m.logger.Warn("scan proxy failover alert organization failed", "error", err)
+				return
+			}
+			alertEvent := alerts.Event{
+				OrganizationID: orgID,
+				EventType:      "proxy.failover",
+				Severity:       "warning",
+				DedupeKey:      fmt.Sprintf("proxy_failover:%s", event.ID),
+				Title:          "Provider proxy failed over",
+				Summary: fmt.Sprintf("Provider %s switched proxy from %s to %s.",
+					event.ProviderKey, strPtrVal(event.FromProxyName), strPtrVal(event.ToProxyName)),
+				Metadata: map[string]any{
+					"provider": event.ProviderKey, "event_id": event.ID,
+					"from_proxy":     strPtrVal(event.FromProxyName),
+					"to_proxy":       strPtrVal(event.ToProxyName),
+					"trigger_reason": event.Trigger + ":" + event.Reason,
+				},
+			}
+			if err := m.alerts.Enqueue(alertCtx, alertEvent); err != nil {
+				m.logger.Warn("enqueue proxy failover alert failed", "error", err)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			m.logger.Warn("read proxy failover alert organizations failed", "error", err)
+		}
+	}()
+}
+
 func (m *Manager) evaluateProviderSwitch(ctx context.Context, providerKey string, policy ProxyPolicy) (*FailoverEvent, error) {
 	for attempt := 0; attempt < 4; attempt++ {
 		activeID, lastSwitchedAt, records, err := m.loadProviderPool(ctx, providerKey)
@@ -1124,7 +1180,7 @@ func (m *Manager) commitSwitchCAS(ctx context.Context, providerKey string, expec
 	if detail != "" {
 		detailPtr = &detail
 	}
-	return FailoverEvent{
+	failoverEvent := FailoverEvent{
 		ID:            eventID.String(),
 		ProviderKey:   providerKey,
 		FromProxyID:   uuidPtrString(observedFromID),
@@ -1135,7 +1191,10 @@ func (m *Manager) commitSwitchCAS(ctx context.Context, providerKey string, expec
 		Reason:        reason,
 		Detail:        detailPtr,
 		CreatedAt:     createdAt,
-	}, newVersion, true, nil
+	}
+	// 所有 CAS 成功的切换共用同一个事件 ID 去重键。
+	m.enqueueProxyFailoverAlert(ctx, failoverEvent)
+	return failoverEvent, newVersion, true, nil
 }
 
 func sameProxyID(current, expected *uuid.UUID) bool {

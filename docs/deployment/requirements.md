@@ -10,7 +10,7 @@
 | **Node.js** | 20+ | 22 LTS | 仅在独立二次开发或构建 Vue3 管理台前端时需要。 |
 | **pnpm** | 10.5+ (推荐 Corepack) | 12.18+ | 前端依赖管理工具。 |
 | **PostgreSQL** | 16+ | 17 (Alpine / Cloud RDS) | 核心业务数据库，存储多租户元数据、凭证与计量日志。 |
-| **Redis** | 7.0+ | 8.0+ | 高性能分布式频控与限流存储。 |
+| **Redis** | 7.0+ | 8.0+ | 高性能分布式固定窗口限流存储。 |
 | **Docker** | 20.10+ | 最新 Docker CE | 推荐的容器化部署底座。 |
 
 ## 服务器规格选型指南
@@ -39,5 +39,6 @@ Omniflux 支持两个或更多节点共享同一 PostgreSQL 与 Redis。多副�
 
 - **Provider 配置热更新**：配置写入时原子递增 `config_state.version` 并通过 PostgreSQL `LISTEN/NOTIFY` 通知所有副本；每个副本另有 5 秒轮询兜底，通知丢失时也会收敛。
 - **巡检与维护互斥**：代理巡检、账号巡检、后台维护和汇率自动同步使用 PostgreSQL advisory lock 租约。同一周期内只有一个实例执行全局写入或外部 API 调用，本实例健康指标仍按本机刷新。
+- **主动告警投递互斥**：`alert_outbox` 投递也使用 PostgreSQL advisory lock 租约；到期 `pending` 任务同一时刻只由一个副本处理。
 - **代理切换防脑裂**：同一 Provider 的活跃代理切换使用事务级 advisory lock 与预期来源校验；并发切换只提交一条 `proxy_failover_events` 事件，切换结果同事务递增配置版本。
 - **分布式熔断**：候选熔断状态保存在 Redis Hash 中，失败计数、冷却切换和 `half_open_max_calls` 半开名额由 Lua 原子操作维护。Redis 短暂不可用时，实例回退到本机等价状态机并暴露 fallback 指标；Redis 恢复后新调用继续使用共享状态。

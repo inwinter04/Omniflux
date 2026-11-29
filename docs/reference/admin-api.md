@@ -7,8 +7,8 @@
 | 接口 | 说明 |
 | --- | --- |
 | `GET /livez` | 进程存活探针 |
-| `GET /readyz` | PostgreSQL、Redis 与关键依赖就绪检查 |
-| `GET /metrics` | Prometheus 指标(进程指标 + 数据面业务指标) |
+| `GET /readyz` | PostgreSQL、Redis 与关键依赖就绪检查；停机排空时返回 503 `{"status":"draining"}` |
+| `GET /metrics` | Prometheus 指标，包括 Go/process、HTTP、数据面、熔断、配置同步及账号/代理指标 |
 | `GET /admin/` | 管理控制台 |
 
 ## 认证
@@ -124,7 +124,24 @@
 | `PATCH /api/v1/budgets/{id}` | 调整预算限额 |
 | `DELETE /api/v1/budgets/{id}` | 删除预算窗口 |
 
-组织级预算的 `scope_id` 可省略或传 `organization`，服务端使用当前组织 ID。
+组织级预算的 `scope_id` 可省略或传 `organization`，服务端使用当前组织 ID。预算还支持 `project`、`application` 和 `api_key` scope。
+
+创建和响应支持 `soft_threshold_percent`（1–99，传 `null` 清除）与 `soft_action`（配置阈值时为 `alert` 或 `downgrade_cost`）。PATCH 时省略 `soft_action` 保留原值；传 `null` 先将其置空，若阈值仍存在则归一为 `alert`，若无阈值则可保持空字符串，因此响应可能出现 `soft_action: ""`。`soft_threshold_percent` 传 `null` 会清除阈值并把动作重置为 `alert`；配置阈值但省略动作时默认使用 `alert`。
+
+## 主动告警
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/v1/alerts/rules` | 查询当前组织主动告警规则（未保存前返回生效默认值） |
+| `PATCH /api/v1/alerts/rules` | 更新告警规则快照并写入审计 |
+| `GET /api/v1/alerts/channels` | 查询告警渠道列表；Secret 不回显 |
+| `POST /api/v1/alerts/channels` | 创建 Email 或 Webhook 告警渠道 |
+| `PATCH /api/v1/alerts/channels/{id}` | 更新渠道；省略 Secret 保留，传空字符串清除 |
+| `DELETE /api/v1/alerts/channels/{id}` | 删除渠道及其 outbox 记录 |
+| `POST /api/v1/alerts/channels/{id}/test` | 执行一次真实投递测试并返回脱敏失败详情 |
+| `GET /api/v1/alerts/deliveries` | 查询最新 100 条脱敏投递记录 |
+
+`channel_type` 仅支持 `email` 和 `webhook`；Email target 可包含逗号分隔的合法邮箱，Webhook target 必须是 HTTP/HTTPS URL。Webhook Secret 加密保存，API 只返回 `has_secret`。
 
 ## 模型接入
 
@@ -226,7 +243,7 @@
 
 模型服务默认 `expose_router = false`，即仅作为管理分组，向客户端 `GET /v1/models` 与 `GET /v1beta/models` 暴露各可用候选的具体 `upstream_model`（绝不透出管理台中文服务名）；只有显式开启 `expose_router = true` 并设置合规 ASCII `router_model_id`（如 `omniflux/auto`）的服务，才会额外暴露一个 `owned_by: "omniflux-router"` 的智能路由入口模型。无效 ID 返回 400 `SERVICE_ROUTER_MODEL_ID_INVALID`，同组织重复返回 409 `SERVICE_ROUTER_MODEL_ID_EXISTS`。模型服务默认创建组织级 `read + invoke` 授权,撤销组织授权后可仅开放给指定部门或项目。`read` 控制 `GET /v1/models`,`invoke` 控制聊天、向量化和智能体执行,API Key 所属项目决定可见范围。账号与服务列表额外返回近 24 小时成功率、平均延迟、最近调用、可用候选数及健康状态;无流量标记为“未验证”,不等同于健康。
 
-供应商账号声明结算币种,同一模型服务的候选必须使用相同币种;不同服务可使用不同币种。公开价格目录只提供 USD 参考价,其他币种不自动换算。成本按实际结算币种写入用量并分组汇总,预算只累计同币种成本。账户余额保留厂商原始币种与单位,不进行隐式汇率换算。余额接口通过 `balances` 与 `plan_quotas` 区分货币余额和套餐窗口;厂商目录返回 `pricing_kind`、`quota_kind` 与 `quota_support`。未接入自动查询的套餐仅返回不支持状态,不伪造额度。
+每个模型候选按供应商账号记录结算币种，同一模型服务允许混用不同币种候选。成本按实际结算币种写入用量并分组汇总；混合币种请求按币种分别预扣预算，每个币种取链上最高候选成本。公开价格目录只提供 USD 参考价,其他币种不自动换算。账户余额保留厂商原始币种与单位,不进行隐式汇率换算。余额接口通过 `balances` 与 `plan_quotas` 区分货币余额和套餐窗口;厂商目录返回 `pricing_kind`、`quota_kind` 与 `quota_support`。未接入自动查询的套餐仅返回不支持状态,不伪造额度。
 
 用量汇总与明细同时覆盖业务 API 调用、提示词调试和智能体调试,并通过 `source` 区分 `api`、`prompt_debug`、`agent_debug`;多币种时 `cost_currency=MIXED`,各币种金额在 `costs` 中分别返回,不进行跨币种求和。
 

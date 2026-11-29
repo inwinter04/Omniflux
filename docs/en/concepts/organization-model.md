@@ -14,22 +14,22 @@ Omniflux organizes entities across **Organization → Department → Project →
 | :--- | :--- | :--- |
 | **Organization** | Top-level tenant boundary | **Absolute data isolation**. Users, API keys, model services, billing, and logs never cross organization boundaries. |
 | **Department** | Administrative/business grouping | Organizational cost aggregation unit; used for broad asset permission delegation. |
-| **Project** | Core business & control unit | **Primary unit for budgets and asset authorization**. Model services and prompt templates are granted to projects. Projects carry monthly/quarterly financial budgets. |
+| **Project** | Core business & control unit | A common unit for budgets and asset authorization; budgets can also target organizations, applications, or API keys. Model services, prompt templates, and Agents can be granted to organizations, departments, or projects. |
 | **Application** | Client/service entity | Specific caller service inside a project (e.g. "Customer Service Bot", "Dev Copilot") for granular attribution. |
 | **API Key** | Data plane credential | Plaintext shown once upon creation; stored as a salted hash with secret pepper. Supports independent per-minute rate limits. |
-| **Users & Roles** | Console access management | Administrators, developers, and viewers managing configuration and viewing analytics. |
+| **Users & Roles** | Console access management | Console members manage operations and observe usage, constrained by assignable presets, custom permission groups, and per-user Allow/Deny overrides. |
 
 ## Role-Based Access Control (RBAC)
 
-Omniflux defines four built-in console roles:
-1. **Platform Admin**: Superuser across the platform; manages global system settings (SMTP, open registration, organizations).
-2. **Organization Owner**: Full administration over the organization; manages departments, projects, members, and organization-wide provider credentials.
-3. **Developer**: Manages model services, tests PromptTemplates, deploys Agents, issues API keys, and reviews usage within authorized projects.
-4. **Viewer**: Read-only access to metrics, call logs, and audit records in authorized projects.
+Omniflux provides five assignable built-in presets: `pending`, `viewer`, `developer`, `project_admin`, and `org_admin`. `pending` has no permissions; `viewer` is read-only; `developer` manages keys, prompts, evaluations, and Agents within authorized scopes; `project_admin` has the provider, routing, model-service, asset, key, and budget permissions needed for project governance; `org_admin` has all 26 organization permission nodes.
+
+`org_owner` and `platform_admin` are protected roles with organization-wide and platform-wide authority respectively; they are not assigned through ordinary member assignment APIs.
+
+The console also supports organization-level custom permission groups plus per-user Allow/Deny overrides. Deny wins over Allow during permission resolution.
 
 ## Asset Authorization & Scope
 
-Model Services, PromptTemplates, and Agents are governed assets. Permissions are granted to projects with two distinct scopes:
+Model Services, PromptTemplates, and Agents are governed assets. Permissions are granted to organizations, departments, or projects with two distinct scopes:
 - `read`: Allows inspecting metadata and listings (e.g., `GET /v1/models` only shows services with read permissions).
 - `invoke`: Allows actual execution (e.g., executing `/v1/chat/completions` or invoking an Agent).
 
@@ -42,4 +42,4 @@ To counter credential leaks or budget overruns, Omniflux supports instant, casca
 - **Disable Application**: Blocks calls from a specific client (`application_disabled`).
 - **Disable Key**: Instantly revokes a compromised key (`api_key_disabled`).
 
-State changes take effect in **milliseconds** via Redis sync.
+The next data-plane authentication query reads the updated state directly; blocked requests never reach upstream.

@@ -375,6 +375,7 @@ func (d Deps) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	reqCtx := ExtractChatRouteContext(meta, keyCtx, r.Header)
 	sessionKey := deriveChatSessionKey(r, meta, svc.Policy.SessionAffinity.KeyStrategy)
+	d.applyBudgetSoftDowngrade(r.Context(), keyCtx, &reqCtx)
 	reqCtx.SessionKey = sessionKey
 	if svc.Policy.SessionAffinity.Enabled && sessionKey != "" {
 		reqCtx.PreferredCandidateID = d.Affinity().Get(r.Context(), svc.ID.String(), sessionKey)

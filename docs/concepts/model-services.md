@@ -14,9 +14,10 @@ Omniflux 引入了 **逻辑模型服务（Logical Model Service）** 这一层�
 - **多账号负载支持**：针对同一个厂商（如 DeepSeek），允许配置多个独立的账号凭据，天然支持多 Key 轮询与并发额度扩展。
 
 ### 2. 逻辑模型服务 (Logical Model Service)
-- 面向业务端暴露的虚拟模型名称（例如 `general-pro-chat`、`code-assistant`、`fast-embedding`）。
-- 业务系统在调用 `/v1/chat/completions` 时，只需指定该逻辑服务名。
-- 逻辑模型服务具备独立的状态控制（启用/停用）、结算币种声明（如 USD / CNY）以及组织级/项目级的调用权限隔离。
+- 逻辑模型服务是管理候选与授权的分组，不是默认可调用的内部服务名。
+- 默认 `expose_router=false` 时，客户端在 `/v1/models` 和 `/v1beta/models` 中看到并选择具体 `upstream_model`。
+- 只有显式设置 `expose_router=true` 并配置 `router_model_id` 后，服务才会额外暴露一个智能路由入口模型。
+- 服务具备独立启停控制，结算币种记录在候选上，并支持组织/部门/项目级调用授权。
 
 ### 3. 候选模型列表 (Candidates)
 - 一个逻辑模型服务可以挂载多个具体的候选实例。
@@ -26,6 +27,7 @@ Omniflux 引入了 **逻辑模型服务（Logical Model Service）** 这一层�
   - **优先级 (Priority)**：数值越小优先级越高。
   - **组内权重 (Weight)**：同一优先级内参与加权路由的相对概率比值。
   - **质量先验分 (Quality Score)**：0.0 ~ 1.0 的质量基准评分，参与路由算法计算。
+  - **结算币种 (Cost Currency)**：候选按供应商账号记录币种，同一服务可混用不同币种候选。
 
 ## 模型接入与 Base URL 规范
 

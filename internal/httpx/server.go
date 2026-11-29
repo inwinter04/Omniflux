@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/inwinter04/omniflux/internal/alerts"
 	"github.com/inwinter04/omniflux/internal/auth"
 	"github.com/inwinter04/omniflux/internal/bifrostx"
 	"github.com/inwinter04/omniflux/internal/console"
@@ -36,6 +37,7 @@ type ServerDeps struct {
 	APIKeyPepper    string
 	Mailer          mail.Sender
 	Governance      *governance.Manager
+	Alerts          *alerts.Service
 	ReloadEngine    func(context.Context) error
 	RateLimitPerMin int
 	BudgetFailOpen  bool
@@ -44,6 +46,9 @@ type ServerDeps struct {
 }
 
 func New(deps ServerDeps) http.Handler {
+	if deps.Alerts == nil && deps.Pool != nil {
+		deps.Alerts = alerts.NewService(deps.Pool, deps.Mailer, deps.MasterKey, deps.Logger)
+	}
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, middleware.RealIP, middleware.Recoverer)
 	r.Use(func(next http.Handler) http.Handler { return observabilityMiddleware(deps.Logger, next) })
@@ -88,8 +93,10 @@ func New(deps ServerDeps) http.Handler {
 		OnTransportError:      onTransportError,
 		QueryUpstreamBalances: deps.queryAuthorizedUpstreamBalances,
 		Streams:               deps.Streams,
+		Alerts:                deps.Alerts,
 	}
 	plane.SetRateLimit(deps.Redis, deps.RateLimitPerMin)
+	plane.SetCircuitOpenAlert(deps.Alerts)
 	deps.Plane = &plane
 	r.Route("/v1", func(r chi.Router) {
 		r.Use(plane.RequireAPIKey)
@@ -157,6 +164,15 @@ func New(deps ServerDeps) http.Handler {
 			r.Post("/budgets", deps.CreateBudget)
 			r.Patch("/budgets/{id}", deps.UpdateBudget)
 			r.Delete("/budgets/{id}", deps.DeleteBudget)
+
+			r.Get("/alerts/rules", deps.AlertRules)
+			r.Patch("/alerts/rules", deps.UpdateAlertRules)
+			r.Get("/alerts/channels", deps.AlertChannels)
+			r.Post("/alerts/channels", deps.CreateAlertChannel)
+			r.Patch("/alerts/channels/{id}", deps.UpdateAlertChannel)
+			r.Delete("/alerts/channels/{id}", deps.DeleteAlertChannel)
+			r.Post("/alerts/channels/{id}/test", deps.TestAlertChannel)
+			r.Get("/alerts/deliveries", deps.AlertDeliveries)
 			r.Get("/projects", deps.Projects)
 			r.Patch("/projects/{id}", deps.UpdateProject)
 			r.Patch("/projects/{id}/status", deps.UpdateProjectStatus)

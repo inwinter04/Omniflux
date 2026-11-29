@@ -514,6 +514,7 @@ type RouteContext struct {
 	ReasoningEffort       string            `json:"reasoning_effort,omitempty"`
 	Metadata              map[string]string `json:"metadata,omitempty"`
 	RandomSeed            int64             `json:"random_seed,omitempty"`
+	BudgetSoftDowngrade   bool              `json:"budget_soft_downgrade,omitempty"`
 }
 
 type chatMessagesAnalysis struct {

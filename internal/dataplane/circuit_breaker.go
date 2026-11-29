@@ -56,6 +56,8 @@ type cachedServiceStats struct {
 type CandidateBreaker struct {
 	redis *redis.Client
 
+	OnCircuitOpen func(ctx context.Context, candidateID string, failures int, cooldownUntil time.Time)
+
 	mu       sync.RWMutex
 	local    map[string]localBreakerEntry
 	rrLocal  map[string]*atomic.Uint64
@@ -340,23 +342,27 @@ func (b *CandidateBreaker) ReleaseHalfOpen(ctx context.Context, candidateID stri
 }
 
 var recordFailureScript = redis.NewScript(`
-local state = redis.call('HGET', KEYS[1], 'state')
-if not state then state = 'closed' end
+local prevState = redis.call('HGET', KEYS[1], 'state')
+if not prevState then prevState = 'closed' end
 local failures = redis.call('HINCRBY', KEYS[1], 'failures', 1)
 local threshold = tonumber(ARGV[2])
 local cooldownMS = tonumber(ARGV[3])
 local ttlSec = tonumber(ARGV[4])
 local nowMS = tonumber(ARGV[1])
+local opened = 0
 
-if state == 'half_open' then
-	redis.call('HMSET', KEYS[1], 'state', 'open', 'cooldown_until_ms', nowMS + cooldownMS,
-		'half_open_inflight', 0, 'half_open_expire_ms', 0)
-elseif failures >= threshold then
+if prevState == 'half_open' then
+	opened = 1
+elseif prevState ~= 'open' and failures >= threshold then
+	opened = 1
+end
+
+if opened == 1 then
 	redis.call('HMSET', KEYS[1], 'state', 'open', 'cooldown_until_ms', nowMS + cooldownMS,
 		'half_open_inflight', 0, 'half_open_expire_ms', 0)
 end
 redis.call('EXPIRE', KEYS[1], ttlSec)
-return failures
+return failures, opened, nowMS + cooldownMS
 `)
 
 func toScriptBool(value any) bool {
@@ -408,32 +414,68 @@ func (b *CandidateBreaker) RecordFailure(ctx context.Context, candidateID string
 	} else {
 		redisCtx, cancelRedis := breakerRedisContext(ctx)
 		defer cancelRedis()
-		_, err := recordFailureScript.Run(redisCtx, b.redis, []string{breakerKey(candidateID)},
+		result, err := recordFailureScript.Run(redisCtx, b.redis, []string{breakerKey(candidateID)},
 			now.UnixMilli(), threshold, cooldown.Milliseconds(), breakerTTLSeconds(cfg.CooldownSeconds)).Result()
 		if err == nil {
+			b.notifyCircuitOpenResult(ctx, candidateID, result)
 			return
 		}
 		b.recordFallback("failure")
 	}
 
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	entry := b.local[candidateID]
 	if entry.state == "" {
 		entry.state = breakerStateClosed
 	}
 	entry.failures++
 	entry.updatedAt = now
-	if entry.state == breakerStateHalfOpen || entry.failures >= threshold {
+	previousState := entry.state
+	opened := previousState == breakerStateHalfOpen ||
+		(previousState != breakerStateOpen && entry.failures >= threshold)
+	if opened {
 		entry.state = breakerStateOpen
 		entry.cooldownUntil = now.Add(cooldown)
 		entry.halfOpenInflight = 0
 		entry.halfOpenExpireAt = time.Time{}
 	}
 	b.local[candidateID] = entry
+	b.mu.Unlock()
+
+	// 回调可能在本地降级路径访问 DB,必须在互斥锁释放后异步执行。
+	if opened && b.OnCircuitOpen != nil {
+		b.notifyCircuitOpen(ctx, candidateID, entry.failures, entry.cooldownUntil)
+	}
 }
 
-// RecordSuccess 关闭并清除跨副本与本机的熔断状态。
+func (b *CandidateBreaker) notifyCircuitOpenResult(ctx context.Context, candidateID string, result any) {
+	if b == nil || b.OnCircuitOpen == nil {
+		return
+	}
+	values, ok := result.([]any)
+	if !ok || len(values) != 3 {
+		return
+	}
+	failureCount, _ := values[0].(int64)
+	openedFlag, _ := values[1].(int64)
+	cooldownMS, _ := values[2].(int64)
+	if openedFlag != 1 || failureCount < 1 || cooldownMS <= 0 {
+		return
+	}
+	b.notifyCircuitOpen(ctx, candidateID, int(failureCount), time.UnixMilli(cooldownMS))
+}
+
+func (b *CandidateBreaker) notifyCircuitOpen(ctx context.Context, candidateID string, failures int, cooldownUntil time.Time) {
+	if b == nil || b.OnCircuitOpen == nil || failures < 1 || cooldownUntil.IsZero() {
+		return
+	}
+	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	go func() {
+		defer cancel()
+		b.OnCircuitOpen(notifyCtx, candidateID, failures, cooldownUntil)
+	}()
+}
+
 func (b *CandidateBreaker) RecordSuccess(ctx context.Context, candidateID string) {
 	if b == nil || candidateID == "" {
 		return

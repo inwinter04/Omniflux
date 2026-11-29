@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/inwinter04/omniflux/internal/alerts"
 	"github.com/inwinter04/omniflux/internal/bifrostx"
 	"github.com/inwinter04/omniflux/internal/infra"
 	"github.com/inwinter04/omniflux/internal/vault"
@@ -354,16 +355,19 @@ func (m *Manager) probeAccountWithSettings(ctx context.Context, organizationID, 
 		}
 	}
 
-	consecutiveFailures, err := m.persistAccountProbe(ctx, accountID, organizationID, provider, trigger, ok, checkStatus, reason, statusCode, latencyMS, proxyID, proxyName, detail, now, settings)
+	consecutiveFailures, finalStatus, err := m.persistAccountProbe(ctx, accountID, organizationID, provider, trigger, ok, checkStatus, reason, statusCode, latencyMS, proxyID, proxyName, detail, now, settings)
 	if err != nil {
 		return AccountProbeResult{}, err
+	}
+	if !ok && finalStatus == "unhealthy" {
+		m.enqueueProviderUnhealthyAlert(ctx, organizationID, accountID, provider, consecutiveFailures, reason)
 	}
 
 	return AccountProbeResult{
 		AccountID:           accountID.String(),
 		Provider:            provider,
 		OK:                  ok,
-		Status:              checkStatus,
+		Status:              finalStatus,
 		Reason:              reason,
 		StatusCode:          statusCode,
 		LatencyMS:           latencyMS,
@@ -373,6 +377,42 @@ func (m *Manager) probeAccountWithSettings(ctx context.Context, organizationID, 
 		CheckedAt:           now,
 		ConsecutiveFailures: consecutiveFailures,
 	}, nil
+}
+
+// enqueueProviderUnhealthyAlert 在探测定稿后异步通知;连续次数阈值以告警规则为准。
+func (m *Manager) enqueueProviderUnhealthyAlert(ctx context.Context, organizationID, accountID uuid.UUID,
+	provider string, consecutiveFailures int, reason string) {
+	if m.alerts == nil || organizationID == uuid.Nil || reason == "" {
+		return
+	}
+	alertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	go func() {
+		defer cancel()
+		rules, err := m.alerts.GetRules(alertCtx, organizationID)
+		if err != nil {
+			m.logger.Warn("load provider unhealthy alert rules failed", "error", err)
+			return
+		}
+		if !rules.ProviderUnhealthyEnabled || consecutiveFailures < rules.ProviderUnhealthyConsecutive {
+			return
+		}
+		event := alerts.Event{
+			OrganizationID: organizationID,
+			EventType:      "provider.unhealthy",
+			Severity:       "critical",
+			DedupeKey:      fmt.Sprintf("provider_unhealthy:%s:%s", accountID, time.Now().UTC().Format("2006-01-02")),
+			Title:          "Provider account is unhealthy",
+			Summary: fmt.Sprintf("Provider account %s failed %d consecutive health checks.",
+				accountID, consecutiveFailures),
+			Metadata: map[string]any{
+				"account_id": accountID.String(), "provider": provider,
+				"consecutive_failures": consecutiveFailures, "reason": reason,
+			},
+		}
+		if err := m.alerts.Enqueue(alertCtx, event); err != nil {
+			m.logger.Warn("enqueue provider unhealthy alert failed", "error", err)
+		}
+	}()
 }
 
 func (m *Manager) persistUnsupportedAccountState(ctx context.Context, accountID uuid.UUID, now time.Time) error {
@@ -400,8 +440,9 @@ func (m *Manager) persistAccountProbe(
 	detail string,
 	now time.Time,
 	settings ProviderHealthSettings,
-) (int, error) {
+) (int, string, error) {
 	var consecutiveFailures int
+	var finalStatus string
 	err := pgx.BeginFunc(ctx, m.pool, func(tx pgx.Tx) error {
 		var prevFailures int
 		var prevHealthyAt *time.Time
@@ -483,10 +524,11 @@ func (m *Manager) persistAccountProbe(
 		case "degraded":
 			val = 0.5
 		}
+		finalStatus = stateStatus
 		metricAccountProbe.WithLabelValues(accountID.String(), provider).Set(val)
 		return nil
 	})
-	return consecutiveFailures, err
+	return consecutiveFailures, finalStatus, err
 }
 
 // ProbeOrganizationAccounts triggers synchronous bounded-concurrency probing for all active accounts in an org.

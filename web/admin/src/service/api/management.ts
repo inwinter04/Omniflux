@@ -411,13 +411,65 @@ export function fetchCreateBudget(params: Api.Management.CreateBudgetParams) {
   });
 }
 
-/** Update budget limit */
-export function fetchUpdateBudget(id: string, limitAmount: string) {
+/** Update budget limit and soft-budget policy */
+export function fetchUpdateBudget(id: string, params: Api.Management.UpdateBudgetParams) {
   return request({
     url: `/budgets/${id}`,
     method: 'patch',
-    data: { limit_amount: limitAmount }
+    data: params
   });
+}
+
+/** Get active alert rules with defaults when the organization has not saved them yet */
+export function fetchAlertRules() {
+  return request<Api.Management.AlertRules>({ url: '/alerts/rules' });
+}
+
+/** Update alert rules */
+export function fetchUpdateAlertRules(params: Api.Management.AlertRules) {
+  return request<Api.Management.AlertRules>({
+    url: '/alerts/rules',
+    method: 'patch',
+    data: params
+  });
+}
+
+/** Get alert notification channels; secrets are represented only by has_secret */
+export function fetchAlertChannels() {
+  return request<Api.Management.AlertChannel[]>({ url: '/alerts/channels' });
+}
+
+/** Create an alert notification channel */
+export function fetchCreateAlertChannel(params: Api.Management.CreateAlertChannelParams) {
+  return request<{ id: string }>({
+    url: '/alerts/channels',
+    method: 'post',
+    data: params
+  });
+}
+
+/** Update an alert notification channel */
+export function fetchUpdateAlertChannel(id: string, params: Api.Management.UpdateAlertChannelParams) {
+  return request({
+    url: `/alerts/channels/${id}`,
+    method: 'patch',
+    data: params
+  });
+}
+
+/** Delete an alert notification channel */
+export function fetchDeleteAlertChannel(id: string) {
+  return request({ url: `/alerts/channels/${id}`, method: 'delete' });
+}
+
+/** Send a real test delivery to an alert notification channel */
+export function fetchTestAlertChannel(id: string) {
+  return request({ url: `/alerts/channels/${id}/test`, method: 'post' });
+}
+
+/** Get the latest alert delivery records */
+export function fetchAlertDeliveries() {
+  return request<Api.Management.AlertDelivery[]>({ url: '/alerts/deliveries' });
 }
 
 /** Delete a budget window; blocked when settlement records exist */

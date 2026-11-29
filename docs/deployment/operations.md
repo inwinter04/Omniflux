@@ -72,3 +72,12 @@ Omniflux 内置了标准的云原生探针端点，适合接入 Kubernetes 或 D
 | `omniflux_provider_account_probe_status` | Gauge | `account_id`, `provider` |
 | `omniflux_proxy_failovers_total` | Counter | `provider_key`, `trigger` |
 | `omniflux_proxy_health_status` | Gauge | `provider_key`, `proxy_id` |
+| `omniflux_engine_config_applied_version` | Gauge | 无；当前副本已应用的 Provider 配置版本 |
+
+## 主动告警投递与排障
+
+告警事件覆盖 `budget.soft_threshold`、`budget.hard_exceeded`、`provider.low_balance`、`provider.unhealthy`、`proxy.failover` 和 `circuit_breaker.open`。事件先按组织规则和启用渠道写入 `alert_outbox`，同一渠道与去重键只保留一条任务。
+
+`alert_outbox` 记录有 `pending`、`sent`、`failed` 三种状态；每条投递记录的总尝试上限默认共 5 次（含首次）。投递由 PostgreSQL advisory lock 租约互斥，多副本同一时刻只有一个调度者。失败后从 30 秒开始指数退避，封顶 15 分钟；达到该 outbox 记录的 `max_attempts` 后标记为 `failed`。管理接口 `GET /api/v1/alerts/deliveries` 只返回最新 100 条脱敏记录。
+
+排障时按顺序检查：渠道是否 `enabled`、事件规则是否开启、`alert_outbox` 的 `state`/`attempts`/`next_retry_at`/`last_error`，再对照投递接口结果。Email 要求目标地址可投递；Webhook 必须返回 2xx。配置 Secret 时 Webhook 携带 HMAC-SHA256 签名头。告警通知只包含脱敏运营字段，不包含提示词、响应正文或凭据。

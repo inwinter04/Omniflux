@@ -11,26 +11,31 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/inwinter04/omniflux/internal/alerts"
+
 	"github.com/jackc/pgx/v5"
 )
 
 // budgetScopeRow 是当前请求命中的预算窗口。
 type budgetScopeRow struct {
-	ID             uuid.UUID
-	ScopeType      string
-	ScopeID        uuid.UUID
-	LimitAmount    string
-	SpentAmount    string
-	ReservedAmount string
-	Currency       string
-	WindowEnd      time.Time
+	ID                   uuid.UUID
+	ScopeType            string
+	ScopeID              uuid.UUID
+	LimitAmount          string
+	SpentAmount          string
+	ReservedAmount       string
+	Currency             string
+	WindowEnd            time.Time
+	SoftThresholdPercent *int
+	SoftAction           string
 }
 
 // loadActiveBudgets 查当前请求命中的活跃预算窗口(组织/项目/应用/Key 四类)。
 func (d Deps) loadActiveBudgets(ctx context.Context, keyCtx apiKeyContext) ([]budgetScopeRow, error) {
 	rows, err := d.Pool.Query(ctx, `
 		SELECT id, scope_type, scope_id, limit_amount::text, spent_amount::text,
-		       reserved_amount::text, currency, window_end
+		       reserved_amount::text, currency, window_end,
+		       soft_threshold_percent, soft_action
 		FROM budget_windows
 		WHERE organization_id = $1
 		  AND now() >= window_start AND now() < window_end
@@ -49,7 +54,8 @@ func (d Deps) loadActiveBudgets(ctx context.Context, keyCtx apiKeyContext) ([]bu
 	for rows.Next() {
 		var w budgetScopeRow
 		if err := rows.Scan(&w.ID, &w.ScopeType, &w.ScopeID, &w.LimitAmount, &w.SpentAmount,
-			&w.ReservedAmount, &w.Currency, &w.WindowEnd); err != nil {
+			&w.ReservedAmount, &w.Currency, &w.WindowEnd,
+			&w.SoftThresholdPercent, &w.SoftAction); err != nil {
 			return nil, err
 		}
 		windows = append(windows, w)
@@ -169,15 +175,113 @@ func checkBudgetWindow(win budgetScopeRow, estimated float64) (budgetCheckOutcom
 	return budgetNotExceeded, false, remaining, nil
 }
 
+// softThresholdReached 按 hard limit 相同口径比较 spent + reserved 与 limit * threshold_percent。
+func softThresholdReached(win budgetScopeRow) bool {
+	if win.SoftThresholdPercent == nil {
+		return false
+	}
+	used, usedOK := decimalRat(win.SpentAmount, win.ReservedAmount)
+	limit, limitOK := parseBudgetDecimal(win.LimitAmount)
+	if !usedOK || !limitOK || limit.Sign() <= 0 {
+		return false
+	}
+	threshold := new(big.Rat).Mul(limit, new(big.Rat).SetFrac64(int64(*win.SoftThresholdPercent), 100))
+	return used.Cmp(threshold) >= 0
+}
+
+// softBudgetDowngrade 只在路由选择前读取水位,不预占、不加锁,用于让本次请求直接按低成本优选。
+func (d Deps) softBudgetDowngrade(ctx context.Context, keyCtx apiKeyContext) bool {
+	windows, err := d.loadActiveBudgets(ctx, keyCtx)
+	if err != nil {
+		return false
+	}
+	for _, win := range windows {
+		if win.SoftAction == "downgrade_cost" && softThresholdReached(win) {
+			return true
+		}
+	}
+	return false
+}
+
+// enqueueBudgetAlert 在响应链外入队预算事件;预算失败只记日志,不影响已确定的请求结果。
+func (d Deps) enqueueBudgetAlert(parent context.Context, event alerts.Event) {
+	if d.Alerts == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	go func() {
+		defer cancel()
+		if err := d.Alerts.Enqueue(ctx, event); err != nil {
+			d.Logger.Warn("enqueue budget alert failed", "event_type", event.EventType, "error", err)
+		}
+	}()
+}
+
+func budgetEventMetadata(win budgetScopeRow) map[string]any {
+	metadata := map[string]any{
+		"scope_type": win.ScopeType, "limit": win.LimitAmount,
+		"spent": win.SpentAmount, "reserved": win.ReservedAmount,
+		"currency": win.Currency,
+	}
+	if win.SoftThresholdPercent != nil {
+		metadata["threshold_percent"] = *win.SoftThresholdPercent
+		metadata["soft_action"] = win.SoftAction
+	}
+	return metadata
+}
+
+func budgetEventTitle(eventType string, win budgetScopeRow) string {
+	if eventType == "budget.soft_threshold" {
+		return fmt.Sprintf("Budget soft threshold reached: %s", win.ScopeType)
+	}
+	return fmt.Sprintf("Budget exceeded: %s", win.ScopeType)
+}
+
+func budgetEventSummary(eventType string, win budgetScopeRow) string {
+	if eventType == "budget.soft_threshold" {
+		return fmt.Sprintf("%s budget reached %d%% of %s %s (spent %s, reserved %s).",
+			win.ScopeType, *win.SoftThresholdPercent, win.LimitAmount, win.Currency,
+			win.SpentAmount, win.ReservedAmount)
+	}
+	return fmt.Sprintf("%s budget exceeded its %s %s limit (spent %s, reserved %s).",
+		win.ScopeType, win.LimitAmount, win.Currency, win.SpentAmount, win.ReservedAmount)
+}
+
+func budgetAlertEvent(eventType string, orgID uuid.UUID, win budgetScopeRow) alerts.Event {
+	severity := "warning"
+	if eventType == "budget.hard_exceeded" {
+		severity = "critical"
+	}
+	dedupeKey := fmt.Sprintf("budget_hard:%s", win.ID)
+	if eventType == "budget.soft_threshold" {
+		dedupeKey = fmt.Sprintf("budget_soft:%s:%d", win.ID, *win.SoftThresholdPercent)
+	}
+	return alerts.Event{
+		OrganizationID: orgID, EventType: eventType, Severity: severity, DedupeKey: dedupeKey,
+		Title: budgetEventTitle(eventType, win), Summary: budgetEventSummary(eventType, win),
+		Metadata: budgetEventMetadata(win),
+	}
+}
+
+// applyBudgetSoftDowngrade 在路由选择前检查当前水位,把软预算降级标记写入本次路由上下文。
+func (d Deps) applyBudgetSoftDowngrade(ctx context.Context, keyCtx apiKeyContext, reqCtx *RouteContext) {
+	if reqCtx.BudgetSoftDowngrade {
+		return
+	}
+	reqCtx.BudgetSoftDowngrade = d.softBudgetDowngrade(ctx, keyCtx)
+}
+
 // reserveBudgets 在同一事务内锁定并校验预算窗口,成功后写入事务性预占。
 // 返回 false 时响应已经写回;调用方必须停止处理请求。
 func (d Deps) reserveBudgets(w http.ResponseWriter, r *http.Request, keyCtx apiKeyContext,
 	requestID uuid.UUID, estimatedByCurrency map[string]float64) bool {
 	var exceedErr error
+	var exceededWin budgetScopeRow
 	err := pgx.BeginFunc(r.Context(), d.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(r.Context(), `
 			SELECT id, scope_type, scope_id, limit_amount::text, spent_amount::text,
-			       reserved_amount::text, currency, window_end
+			       reserved_amount::text, currency, window_end,
+		       soft_threshold_percent, soft_action
 			FROM budget_windows
 			WHERE organization_id = $1
 			  AND now() >= window_start AND now() < window_end
@@ -198,7 +302,8 @@ func (d Deps) reserveBudgets(w http.ResponseWriter, r *http.Request, keyCtx apiK
 		for rows.Next() {
 			var win budgetScopeRow
 			if err := rows.Scan(&win.ID, &win.ScopeType, &win.ScopeID, &win.LimitAmount,
-				&win.SpentAmount, &win.ReservedAmount, &win.Currency, &win.WindowEnd); err != nil {
+				&win.SpentAmount, &win.ReservedAmount, &win.Currency, &win.WindowEnd,
+				&win.SoftThresholdPercent, &win.SoftAction); err != nil {
 				return err
 			}
 			windows = append(windows, win)
@@ -220,6 +325,7 @@ func (d Deps) reserveBudgets(w http.ResponseWriter, r *http.Request, keyCtx apiK
 			if outcome == budgetNotExceeded {
 				continue
 			}
+			exceededWin = win
 			estimatedText := ""
 			if estimatedExceeded {
 				_, estimatedText, _ = parseEstimatedDecimal(estimated)
@@ -270,9 +376,11 @@ func (d Deps) reserveBudgets(w http.ResponseWriter, r *http.Request, keyCtx apiK
 		return nil
 	})
 	if err == nil {
+		d.checkSoftThresholdsAfterReserve(r.Context(), keyCtx)
 		return true
 	}
 	if exceedErr != nil && err == exceedErr {
+		d.enqueueBudgetAlert(r.Context(), budgetAlertEvent("budget.hard_exceeded", keyCtx.OrganizationID, exceededWin))
 		return false
 	}
 	if d.BudgetFailOpen {
@@ -281,6 +389,21 @@ func (d Deps) reserveBudgets(w http.ResponseWriter, r *http.Request, keyCtx apiK
 	}
 	d.writeBudgetUnavailable(w, r, err)
 	return false
+}
+
+// checkSoftThresholdsAfterReserve 读取预扣后的最终水位,命中软阈值时入队一次预警。
+func (d Deps) checkSoftThresholdsAfterReserve(ctx context.Context, keyCtx apiKeyContext) {
+	windows, err := d.loadActiveBudgets(ctx, keyCtx)
+	if err != nil {
+		d.Logger.Warn("read budgets for soft alert failed", "error", err)
+		return
+	}
+	for _, win := range windows {
+		if win.SoftThresholdPercent == nil || !softThresholdReached(win) {
+			continue
+		}
+		d.enqueueBudgetAlert(ctx, budgetAlertEvent("budget.soft_threshold", keyCtx.OrganizationID, win))
+	}
 }
 
 func writeBudgetExceeded(w http.ResponseWriter, r *http.Request, win budgetScopeRow, estimated *string, remaining string) {

@@ -259,6 +259,7 @@ func (d Deps) resolveServiceAndRoute(w http.ResponseWriter, r *http.Request, key
 		return resolvedService{}, RouteDecision{}, false
 	}
 
+	d.applyBudgetSoftDowngrade(r.Context(), keyCtx, &reqCtx)
 	if svc.Policy.SessionAffinity.Enabled && reqCtx.SessionKey != "" {
 		reqCtx.PreferredCandidateID = d.Affinity().Get(r.Context(), svc.ID.String(), reqCtx.SessionKey)
 	}

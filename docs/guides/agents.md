@@ -7,7 +7,9 @@
 Omniflux Agent 将以下三大要素组合为一种可发布的企业资产：
 1. **固定的提示词资产版本**（PromptTemplate 及其特定 Version）；
 2. **绑定的逻辑模型服务**（Model Service）；
-3. **固定的超参数集合**（Temperature、Top P、Max Tokens、Frequency Penalty 等）。
+3. **固定的模型参数集合**（Temperature、Top P、Max Tokens、Max History Messages）。
+
+Agent 配置只支持 `temperature`（0–2）、`top_p`（大于 0 且不超过 1）、`max_tokens`（0 表示未设置，最大 32768）和 `max_history_messages`（默认 20，必须为 2–100 的偶数）。
 
 通过发布一个 Agent，业务系统不再需要自行管理长篇复杂的 System Prompt 和模型调度逻辑，只需将其作为一个黑盒助手直接调用。
 
@@ -18,8 +20,9 @@ Agent 运行时原生支持**服务端多轮会话管理**：
 1. **首轮交互（创建会话）**：
    - 客户端调用 `/v1/agents/{name}/chat/completions`，传入 `message` 以及模板所要求的 `variables`；
    - 服务端初始化会话，并在 HTTP 响应头中返回：
-     - `X-Agent-Session-Id`：当前会话唯一标识符；
-     - `X-Agent-Run-Id`：本轮调用的执行批次号。
+     - `X-Agent-Session-Id`：当前会话唯一 UUID；
+     - `X-Agent-Run-Id`：本轮调用的执行批次 UUID；
+     - `X-Agent-Version` / `X-Agent-Version-Id`：本轮锁定的 Agent 版本号与版本 UUID。
 2. **后续轮次（沿用会话）**：
    - 客户端后续调用时，在请求体中携带 `session_id`；
    - 服务端自动装载该会话的历史对话上下文，客户端此时**无需且不允许再修改模板 variables**，保障会话业务上下文一致性。
@@ -50,8 +53,10 @@ curl -i -sS http://127.0.0.1:8080/v1/agents/order-assistant/chat/completions \
 ```http
 HTTP/1.1 200 OK
 Content-Type: application/json
-X-Agent-Session-Id: ses_01JXXXXXXXXXXXX
-X-Agent-Run-Id: run_01JYYYYYYYYYYYY
+X-Agent-Session-Id: 7f3c0d18-9f37-4a58-9d5f-9c7f6f6227c1
+X-Agent-Run-Id: 0f1e2d3c-4b5a-4c8d-9e0f-112233445566
+X-Agent-Version: 3
+X-Agent-Version-Id: 5e9f1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b
 ```
 
 ### 2. 后续轮次调用示例
@@ -61,7 +66,7 @@ curl -sS http://127.0.0.1:8080/v1/agents/order-assistant/chat/completions \
   -H "Authorization: Bearer $OMNIFLUX_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "session_id": "ses_01JXXXXXXXXXXXX",
+    "session_id": "7f3c0d18-9f37-4a58-9d5f-9c7f6f6227c1",
     "message": "我的订单号是 20261126-001，请帮我看看发货了吗？"
   }'
 ```

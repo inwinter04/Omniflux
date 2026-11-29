@@ -60,3 +60,12 @@ Scrape Prometheus metrics at `/metrics`. The HTTP `path` label is the Chi route 
 | `omniflux_provider_account_probe_status` | Gauge | `account_id`, `provider` |
 | `omniflux_proxy_failovers_total` | Counter | `provider_key`, `trigger` |
 | `omniflux_proxy_health_status` | Gauge | `provider_key`, `proxy_id` |
+| `omniflux_engine_config_applied_version` | Gauge | None; provider configuration version applied by this replica |
+
+## Alert Delivery and Troubleshooting
+
+Alert events cover `budget.soft_threshold`, `budget.hard_exceeded`, `provider.low_balance`, `provider.unhealthy`, `proxy.failover`, and `circuit_breaker.open`. Events are first written to `alert_outbox` for enabled channels that pass organization rules; a channel and dedupe key retain only one task.
+
+Outbox rows have `pending`, `sent`, and `failed` states; each delivery row has a default total-attempt limit of five attempts, including the first. A PostgreSQL advisory-lock lease serializes dispatch so only one replica dispatches at a time. Failures retry with exponential backoff starting at 30 seconds and capped at 15 minutes; reaching that outbox record's `max_attempts` marks the row `failed`. `GET /api/v1/alerts/deliveries` returns only the latest 100 sanitized records.
+
+When troubleshooting, check in order: whether the channel is `enabled`, whether the event rule is enabled, the outbox `state`/`attempts`/`next_retry_at`/`last_error`, and then the delivery API result. Email requires deliverable recipients; a Webhook must return 2xx. With a secret configured, the Webhook carries an HMAC-SHA256 signature header. Notifications contain only sanitized operational fields, never prompt text, response bodies, or credentials.

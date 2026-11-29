@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/inwinter04/omniflux/internal/alerts"
 	"github.com/inwinter04/omniflux/internal/app"
 	"github.com/inwinter04/omniflux/internal/auth"
 	"github.com/inwinter04/omniflux/internal/bifrostx"
@@ -66,13 +67,17 @@ func main() {
 }
 
 func run() error {
+	return runWithContext(context.Background())
+}
+
+func runWithContext(parent context.Context) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
 	logger := logging.New(cfg.Env)
 	slog.SetDefault(logger)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	telemetryShutdown, _, err := infra.InitTelemetry(ctx, cfg, logger)
 	if err != nil {
@@ -144,6 +149,9 @@ func run() error {
 	authStore := auth.NewStore(pool)
 	mailer := mail.NewService(pool, cfg.MasterKey)
 	fxService := fx.NewService(pool, logger)
+	alertsService := alerts.NewService(pool, mailer, cfg.MasterKey, logger)
+	gov.SetAlerts(alertsService)
+	alertsService.Start(ctx)
 	fxService.Start(ctx)
 	draining := &atomic.Bool{}
 	streams := dataplane.NewStreamTracker()
@@ -151,7 +159,7 @@ func run() error {
 		Logger: logger, Pool: pool, Redis: redisClient, Engine: engine,
 		FX: fxService, Auth: authStore, Mailer: mailer, Env: cfg.Env,
 		MasterKey: cfg.MasterKey, APIKeyPepper: cfg.APIKeyPepper,
-		Governance: gov,
+		Governance: gov, Alerts: alertsService,
 		ReloadEngine: func(ctx context.Context) error {
 			// 管理写节点先推进共享版本，再强制本机重建；其他副本由 NOTIFY/轮询收敛。
 			if _, err := infra.BumpEngineConfigVersion(ctx, pool); err != nil {

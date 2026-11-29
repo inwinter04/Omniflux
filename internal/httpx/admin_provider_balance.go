@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/inwinter04/omniflux/internal/alerts"
 	"github.com/inwinter04/omniflux/internal/auth"
 	"github.com/inwinter04/omniflux/internal/bifrostx"
 	"github.com/inwinter04/omniflux/internal/dataplane"
@@ -140,7 +141,77 @@ func (d ServerDeps) ProviderAccountBalance(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	response.PlanQuotas = planQuotasFromBalanceEntries(entries)
+	d.checkUpstreamLowBalanceAlerts(r.Context(), principal.OrganizationID, accountID, access.Provider, response.Balances)
 	adminOK(w, response)
+}
+
+// isMonetaryBalanceEntry accepts the normalized empty Kind used by several vendors and explicit balance Kind,
+// while rejecting percent/plan quota shapes. response.Balances has already excluded Kind == "quota".
+func isMonetaryBalanceEntry(entry balanceEntry) bool {
+	if entry.Kind != "" && entry.Kind != "balance" {
+		return false
+	}
+	unit := strings.ToUpper(strings.TrimSpace(entry.Unit))
+	if unit == "" || unit == "%" || unit == "PERCENT" || strings.Contains(unit, "%") {
+		return false
+	}
+	if strings.Contains(strings.ToUpper(entry.LabelKey), "QUOTA") {
+		return false
+	}
+	return true
+}
+
+// checkUpstreamLowBalanceAlerts compares monetary balance entries with the organization threshold.
+// Percent plan quotas are intentionally excluded because percent and currency amounts are not comparable.
+func (d ServerDeps) checkUpstreamLowBalanceAlerts(ctx context.Context, orgID, accountID uuid.UUID,
+	provider string, balances []balanceEntry) {
+	if d.Alerts == nil {
+		return
+	}
+	rules, err := d.Alerts.GetRules(ctx, orgID)
+	if err != nil {
+		d.Logger.Warn("load upstream low balance alert rules failed", "error", err)
+		return
+	}
+	if !rules.UpstreamLowBalanceEnabled {
+		return
+	}
+	threshold, err := parseBudgetAmount(rules.UpstreamLowBalanceThreshold)
+	if err != nil {
+		d.Logger.Warn("invalid upstream low balance threshold", "error", err)
+		return
+	}
+	for _, entry := range balances {
+		if !isMonetaryBalanceEntry(entry) || entry.Remaining == nil {
+			continue
+		}
+		remaining, err := parseBudgetAmount(strconv.FormatFloat(*entry.Remaining, 'f', -1, 64))
+		if err != nil {
+			continue
+		}
+		if remaining.Cmp(threshold) >= 0 {
+			continue
+		}
+		event := alerts.Event{
+			OrganizationID: orgID,
+			EventType:      "provider.low_balance",
+			Severity:       "warning",
+			DedupeKey: fmt.Sprintf("low_balance:%s:%s", accountID,
+				time.Now().UTC().Format("2006-01-02")),
+			Title: "Upstream balance is low",
+			Summary: fmt.Sprintf("Provider account %s has %s %s remaining, below %s.",
+				accountID, strconv.FormatFloat(*entry.Remaining, 'f', -1, 64),
+				entry.Unit, rules.UpstreamLowBalanceThreshold),
+			Metadata: map[string]any{
+				"account_id": accountID.String(), "provider": provider,
+				"remaining": *entry.Remaining, "unit": entry.Unit,
+				"threshold": rules.UpstreamLowBalanceThreshold,
+			},
+		}
+		if err := d.Alerts.Enqueue(ctx, event); err != nil {
+			d.Logger.Warn("enqueue upstream low balance alert failed", "error", err)
+		}
+	}
 }
 
 // ProviderUsageSummaries 批量查询当前组织内支持自动查询的账号摘要。

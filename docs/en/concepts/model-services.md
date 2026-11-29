@@ -14,9 +14,10 @@ Omniflux introduces **Logical Model Services** to decouple business logic from p
 - **Multi-Account Balancing**: Create multiple accounts for the same provider to automatically balance loads and expand concurrency limits.
 
 ### 2. Logical Model Services
-- Virtual model identifiers exposed to clients (e.g. `general-pro-chat`, `code-copilot`, `fast-embedding`).
-- Clients specify this logical name in the `model` parameter of `/v1/chat/completions`.
-- Supports independent state management (enabled/disabled), declared settlement currency (USD, CNY), and project-level authorization.
+- A logical service is the grouping used to manage candidates and grants; it is not a callable internal service name by default.
+- With the default `expose_router=false`, clients discover and select concrete `upstream_model` IDs from `/v1/models` and `/v1beta/models`.
+- Only when `expose_router=true` and a `router_model_id` is configured does the service additionally expose a smart-router model entry.
+- Services support independent status controls, candidate-level settlement currencies, and organization/department/project authorization.
 
 ### 3. Candidate Models
 - A logical service binds one or more candidate instances.
@@ -25,7 +26,8 @@ Omniflux introduces **Logical Model Services** to decouple business logic from p
   - **Upstream Model Identifier**: The real vendor model name (e.g. `deepseek-chat`, `gpt-4o-2024-08-06`).
   - **Priority**: Integer (lower values have higher priority).
   - **Weight**: Relative ratio for weighted distribution within the same priority level.
-  - **Quality Score**: Baseline score between 0.0 and 1.0 used by the 4D routing algorithm.
+  - **Quality Score**: Baseline score between 0.0 and 1.0 used by the routing algorithm.
+  - **Cost Currency**: Each candidate records the currency from its provider account; one service can mix currency candidates.
 
 ## Base URL Configuration Rules
 

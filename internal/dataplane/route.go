@@ -17,23 +17,23 @@ import (
 
 // candidate 是路由链中的一个上游候选,对应 model_candidates 加上其 provider account 的信息。
 type candidate struct {
-	ID               string
-	Provider         string
-	APIProtocol      string
-	AccountID        string
-	AccountName      string
-	UpstreamModel    string
-	Priority         int
-	Weight           float64
-	InputCostPerM    float64
-	OutputCostPerM   float64
+	ID                 string
+	Provider           string
+	APIProtocol        string
+	AccountID          string
+	AccountName        string
+	UpstreamModel      string
+	Priority           int
+	Weight             float64
+	InputCostPerM      float64
+	OutputCostPerM     float64
 	CacheReadCostPerM  *float64
 	CacheWriteCostPerM *float64
-	CostCurrency     string
-	Quality          float64
-	ContextWindow    *int
-	Capabilities     []string
-	Tags             []string
+	CostCurrency       string
+	Quality            float64
+	ContextWindow      *int
+	Capabilities       []string
+	Tags               []string
 }
 
 // policyWeights 是路由策略的评分权重,来自 route_policies.weights JSON。
@@ -105,31 +105,31 @@ type routeChain []candidate
 
 // CandidateEvaluation 记录单个候选在一次路由决策中的完整过滤、归一化成本与评分明细。
 type CandidateEvaluation struct {
-	CandidateID         string   `json:"candidate_id"`
-	Provider            string   `json:"provider"`
-	AccountID           string   `json:"account_id"`
-	AccountName         string   `json:"account_name,omitempty"`
-	UpstreamModel       string   `json:"upstream_model"`
-	Priority            int      `json:"priority"`
-	Weight              float64  `json:"weight"`
-	Selected            bool     `json:"selected"`
-	Rank                int      `json:"rank,omitempty"`
-	ExcludedReason      string   `json:"excluded_reason,omitempty"`
-	CircuitOpen         bool     `json:"circuit_open"`
-	AccountHealth       string   `json:"account_health,omitempty"`
-	CostCurrency        string   `json:"cost_currency"`
-	CompareCurrency     string   `json:"compare_currency"`
-	EstimatedCost       float64  `json:"estimated_cost"`
-	CostComparable      bool     `json:"cost_comparable"`
-	CostScore           float64  `json:"cost_score"`
-	QualityScore        float64  `json:"quality_score"`
-	LatencyMS           *float64 `json:"latency_ms,omitempty"`
-	LatencyMetric       string   `json:"latency_metric,omitempty"`
-	LatencyScore        float64  `json:"latency_score"`
-	ReliabilityRate     float64  `json:"reliability_rate"`
-	ReliabilityScore    float64  `json:"reliability_score"`
-	TotalScore          float64  `json:"total_score"`
-	WeightProbability   *float64 `json:"weight_probability,omitempty"`
+	CandidateID       string   `json:"candidate_id"`
+	Provider          string   `json:"provider"`
+	AccountID         string   `json:"account_id"`
+	AccountName       string   `json:"account_name,omitempty"`
+	UpstreamModel     string   `json:"upstream_model"`
+	Priority          int      `json:"priority"`
+	Weight            float64  `json:"weight"`
+	Selected          bool     `json:"selected"`
+	Rank              int      `json:"rank,omitempty"`
+	ExcludedReason    string   `json:"excluded_reason,omitempty"`
+	CircuitOpen       bool     `json:"circuit_open"`
+	AccountHealth     string   `json:"account_health,omitempty"`
+	CostCurrency      string   `json:"cost_currency"`
+	CompareCurrency   string   `json:"compare_currency"`
+	EstimatedCost     float64  `json:"estimated_cost"`
+	CostComparable    bool     `json:"cost_comparable"`
+	CostScore         float64  `json:"cost_score"`
+	QualityScore      float64  `json:"quality_score"`
+	LatencyMS         *float64 `json:"latency_ms,omitempty"`
+	LatencyMetric     string   `json:"latency_metric,omitempty"`
+	LatencyScore      float64  `json:"latency_score"`
+	ReliabilityRate   float64  `json:"reliability_rate"`
+	ReliabilityScore  float64  `json:"reliability_score"`
+	TotalScore        float64  `json:"total_score"`
+	WeightProbability *float64 `json:"weight_probability,omitempty"`
 }
 
 // RouteDecision 是单次路由决策的结构化结果，供真实调用留痕与 Dry-Run 模拟器共用。
@@ -151,6 +151,7 @@ type RouteDecision struct {
 	SessionKey        string                `json:"-"`
 	Protocol          string                `json:"-"`
 	Warnings          []string              `json:"warnings,omitempty"`
+	Reason            string                `json:"reason,omitempty"`
 	Evaluations       []CandidateEvaluation `json:"evaluations"`
 }
 
@@ -239,7 +240,7 @@ func EvaluateSimulation(cands []SimCandidate, policy SimPolicy, reqCtx RouteCont
 			InputCostPerM: c.InputCostPerM, OutputCostPerM: c.OutputCostPerM,
 			CacheReadCostPerM: c.CacheReadCostPerM, CacheWriteCostPerM: c.CacheWriteCostPerM,
 			CostCurrency: c.CostCurrency,
-			Quality: c.Quality, ContextWindow: c.ContextWindow, Capabilities: c.Capabilities, Tags: c.Tags,
+			Quality:      c.Quality, ContextWindow: c.ContextWindow, Capabilities: c.Capabilities, Tags: c.Tags,
 		}
 		if h, ok := healthByCand[c.ID]; ok {
 			if cid := parseUUID(c.ID); cid != uuid.Nil {
@@ -374,6 +375,17 @@ func EvaluateRoute(cands []candidate, policy routePolicy, reqCtx RouteContext, s
 		}
 	}
 
+	// 软预算降级在条件规则与默认策略之后生效,强制切换到成本优先排序。
+	if reqCtx.BudgetSoftDowngrade {
+		decision.EffectiveStrategy = StrategyCostFirst
+		decision.Weights = PresetWeights(StrategyCostFirst)
+		if strings.TrimSpace(decision.Reason) == "" {
+			decision.Reason = "budget_soft_downgrade"
+		} else {
+			decision.Reason = strings.TrimSpace(decision.Reason + ",budget_soft_downgrade")
+		}
+	}
+
 	// 2) 硬约束过滤 (供应商/模型黑白名单、FX 归一化混合价上限)。
 	hardFiltered, hardReasons := policy.Constraints.filterWithFX(working, compareCurrency, fxRates)
 	for id, reason := range hardReasons {
@@ -484,10 +496,10 @@ func EvaluateRoute(cands []candidate, policy routePolicy, reqCtx RouteContext, s
 
 	evalMetrics := make(map[string]float64, len(working))
 	var (
-		orchTierOf       map[string]int
-		orchTargetTier   int
-		orchStickyCand   *candidate
-		isOrchestrator   = decision.EffectiveStrategy == StrategyAutoOrchestrator
+		orchTierOf     map[string]int
+		orchTargetTier int
+		orchStickyCand *candidate
+		isOrchestrator = decision.EffectiveStrategy == StrategyAutoOrchestrator
 	)
 	if isOrchestrator {
 		var autoBucketed bool

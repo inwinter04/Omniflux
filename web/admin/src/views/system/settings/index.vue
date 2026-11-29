@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { computed, h, onMounted, reactive, ref } from 'vue';
-import { NButton, NTag, useMessage } from 'naive-ui';
+import { NButton, NCheckbox, NDivider, NSpace, NTabPane, NTabs, NTag, NTooltip, useMessage } from 'naive-ui';
 import type { DataTableColumns, FormInst, FormRules, SelectOption } from 'naive-ui';
 import { formatTime, resolveAutoGatewayOrigin } from '@/utils/admin-status';
 import {
+  fetchAlertChannels,
+  fetchAlertDeliveries,
+  fetchAlertRules,
+  fetchCreateAlertChannel,
+  fetchDeleteAlertChannel,
   fetchEmailSettings,
   fetchFXRates,
   fetchOrganizations,
@@ -12,10 +17,14 @@ import {
   fetchTestEmailSettings,
   fetchUpdateEmailSettings,
   fetchUpdateFXRate,
+  fetchTestAlertChannel,
+  fetchUpdateAlertChannel,
+  fetchUpdateAlertRules,
   fetchUpdateFXSettings,
   fetchUpdateSystemSettings
 } from '@/service/api';
 import { $t } from '@/locales';
+import { usePermission } from '@/hooks/common/permission';
 
 defineOptions({
   name: 'SystemSettings'
@@ -58,11 +67,86 @@ const fxEditingRate = reactive<{ currency: string; rate_per_usd: number; manual_
 });
 const fxSavingRate = ref(false);
 
+const activeTab = ref<'general' | 'mail-fx' | 'alerts'>('general');
 const encryptionOptions = computed(() => [
   { label: $t('business.smtp-starttls'), value: 'starttls' },
   { label: $t('business.smtp-tls'), value: 'tls' },
   { label: $t('business.smtp-none'), value: 'none' }
 ]);
+
+const { has } = usePermission();
+const canManageAlerts = computed(() => has('org:manage'));
+
+const alertRules = reactive<Api.Management.AlertRules>({
+  budget_soft_enabled: true,
+  budget_hard_enabled: true,
+  provider_unhealthy_enabled: true,
+  provider_unhealthy_consecutive: 3,
+  proxy_failover_enabled: true,
+  circuit_breaker_enabled: true,
+  upstream_low_balance_enabled: false,
+  upstream_low_balance_threshold: '10.00000000'
+});
+const alertLoaded = ref(false);
+const alertSaving = ref(false);
+const alertChannels = ref<Api.Management.AlertChannel[]>([]);
+const alertDeliveries = ref<Api.Management.AlertDelivery[]>([]);
+const alertRefreshing = ref(false);
+const testingChannelID = ref<string | null>(null);
+const channelModalVisible = ref(false);
+const channelSubmitting = ref(false);
+const editingChannelID = ref<string | null>(null);
+const clearChannelSecret = ref(false);
+const channelFormInitialTarget = ref('');
+const editingChannelHasSecret = ref(false);
+const channelForm = reactive({
+  name: '',
+  channel_type: 'webhook' as 'email' | 'webhook',
+  enabled: true,
+  target: '',
+  secret: ''
+});
+const channelTypeOptions = computed(() => [
+  { label: $t('business.alert-channel-email'), value: 'email' },
+  { label: $t('business.alert-channel-webhook'), value: 'webhook' }
+]);
+const alertRuleCards = computed(() => [
+  { key: 'budget_soft_enabled' as keyof Api.Management.AlertRules, title: $t('business.alert-rule-budget-soft'), description: $t('business.alert-rule-budget-soft-description') },
+  { key: 'budget_hard_enabled' as keyof Api.Management.AlertRules, title: $t('business.alert-rule-budget-hard'), description: $t('business.alert-rule-budget-hard-description') },
+  { key: 'provider_unhealthy_enabled' as keyof Api.Management.AlertRules, title: $t('business.alert-rule-provider-unhealthy'), description: $t('business.alert-rule-provider-unhealthy-description') },
+  { key: 'proxy_failover_enabled' as keyof Api.Management.AlertRules, title: $t('business.alert-rule-proxy-failover'), description: $t('business.alert-rule-proxy-failover-description') },
+  { key: 'circuit_breaker_enabled' as keyof Api.Management.AlertRules, title: $t('business.alert-rule-circuit-breaker'), description: $t('business.alert-rule-circuit-breaker-description') },
+  { key: 'upstream_low_balance_enabled' as keyof Api.Management.AlertRules, title: $t('business.alert-rule-upstream-low-balance'), description: $t('business.alert-rule-upstream-low-balance-description') }
+]);
+
+const alertStateTagType = (state: string) =>
+  state === 'sent' ? 'success' : state === 'failed' ? 'error' : 'warning';
+const alertStateText = (state: string) => {
+  if (state === 'sent') return $t('business.alert-delivery-sent');
+  if (state === 'failed') return $t('business.alert-delivery-failed');
+  return $t('business.alert-delivery-pending');
+};
+const alertChannelTagType = (channelType: string) => (channelType === 'webhook' ? 'info' : 'success');
+
+function alertEventText(eventType: string) {
+  switch (eventType) {
+    case 'budget.soft_threshold': return $t('business.alert-event-budget-soft');
+    case 'budget.hard_exceeded': return $t('business.alert-event-budget-hard');
+    case 'provider.unhealthy': return $t('business.alert-event-provider-unhealthy');
+    case 'proxy.failover': return $t('business.alert-event-proxy-failover');
+    case 'circuit_breaker.open': return $t('business.alert-event-circuit-open');
+    case 'provider.low_balance': return $t('business.alert-event-provider-low-balance');
+    case 'alert.test': return $t('business.alert-event-test');
+    default: return eventType;
+  }
+}
+
+function renderAlertEvent(row: Api.Management.AlertDelivery) {
+  return h('div', { class: 'min-w-0' }, [
+    h('div', { class: 'truncate text-13px font-medium' }, alertEventText(row.event_type)),
+    h('div', { class: 'mt-2px truncate font-mono text-11px text-#64748b dark:text-#94a3b8' }, row.event_type)
+  ]);
+}
 
 const message = useMessage();
 const loading = ref(true);
@@ -104,11 +188,14 @@ const rules = computed<FormRules>(() => ({
 }));
 
 async function loadSettings() {
-  const [settingsResult, orgResult, emailResult, fxResult] = await Promise.all([
+  const [settingsResult, orgResult, emailResult, fxResult, rulesResult, channelsResult, deliveriesResult] = await Promise.all([
     fetchSystemSettings(),
     fetchOrganizations(),
     fetchEmailSettings(),
-    fetchFXRates()
+    fetchFXRates(),
+    fetchAlertRules(),
+    fetchAlertChannels(),
+    fetchAlertDeliveries()
   ]);
 
   if (!settingsResult.error && settingsResult.data) {
@@ -126,6 +213,16 @@ async function loadSettings() {
     Object.assign(fxSettings, fxResult.data.settings);
     fxRates.value = fxResult.data.rates ?? [];
     fxLoaded.value = true;
+  }
+  if (!rulesResult.error && rulesResult.data) {
+    Object.assign(alertRules, rulesResult.data);
+    alertLoaded.value = true;
+  }
+  if (!channelsResult.error && channelsResult.data) {
+    alertChannels.value = channelsResult.data;
+  }
+  if (!deliveriesResult.error && deliveriesResult.data) {
+    alertDeliveries.value = deliveriesResult.data;
   }
 
   loading.value = false;
@@ -218,6 +315,200 @@ const fxRateColumns = computed<DataTableColumns<Api.Management.FXRateEntry>>(() 
       )
   }
 ]);
+
+async function reloadAlertData() {
+  alertRefreshing.value = true;
+  try {
+    const [rulesResult, channelsResult, deliveriesResult] = await Promise.all([
+      fetchAlertRules(),
+      fetchAlertChannels(),
+      fetchAlertDeliveries()
+    ]);
+    if (!rulesResult.error && rulesResult.data) {
+      Object.assign(alertRules, rulesResult.data);
+      alertLoaded.value = true;
+    }
+    if (!channelsResult.error && channelsResult.data) alertChannels.value = channelsResult.data;
+    if (!deliveriesResult.error && deliveriesResult.data) alertDeliveries.value = deliveriesResult.data;
+  } finally {
+    alertRefreshing.value = false;
+  }
+}
+
+async function handleSaveAlertRules() {
+  if (!alertLoaded.value) return;
+  alertSaving.value = true;
+  try {
+    const { data, error } = await fetchUpdateAlertRules({
+      budget_soft_enabled: alertRules.budget_soft_enabled,
+      budget_hard_enabled: alertRules.budget_hard_enabled,
+      provider_unhealthy_enabled: alertRules.provider_unhealthy_enabled,
+      provider_unhealthy_consecutive: alertRules.provider_unhealthy_consecutive,
+      proxy_failover_enabled: alertRules.proxy_failover_enabled,
+      circuit_breaker_enabled: alertRules.circuit_breaker_enabled,
+      upstream_low_balance_enabled: alertRules.upstream_low_balance_enabled,
+      upstream_low_balance_threshold: alertRules.upstream_low_balance_threshold
+    });
+    if (!error && data) {
+      Object.assign(alertRules, data);
+      message.success($t('business.alert-rules-saved'));
+    }
+  } finally {
+    alertSaving.value = false;
+  }
+}
+
+const alertChannelColumns = computed<DataTableColumns<Api.Management.AlertChannel>>(() => [
+  { title: $t('business.name'), key: 'name', minWidth: 150, ellipsis: { tooltip: true } },
+  {
+    title: $t('business.type'),
+    key: 'channel_type',
+    width: 100,
+    render: row => h(NTag, { size: 'small', bordered: false, type: alertChannelTagType(row.channel_type), round: true }, {
+      default: () => (row.channel_type === 'email' ? $t('business.alert-channel-email') : $t('business.alert-channel-webhook'))
+    })
+  },
+  { title: $t('business.alert-channel-target'), key: 'target', minWidth: 230, ellipsis: { tooltip: true } },
+  {
+    title: $t('business.alert-channel-secret'),
+    key: 'has_secret',
+    width: 150,
+    render: row => row.channel_type !== 'webhook'
+      ? '-'
+      : h(NTag, { size: 'small', bordered: false, type: row.has_secret ? 'success' : 'default', round: true }, {
+          default: () => (row.has_secret ? $t('business.alert-channel-secret-configured') : $t('business.alert-channel-secret-unconfigured'))
+        })
+  },
+  {
+    title: $t('business.status'),
+    key: 'enabled',
+    width: 90,
+    render: row => h(NTag, { size: 'small', bordered: false, type: row.enabled ? 'success' : 'default', round: true }, {
+      default: () => (row.enabled ? $t('business.enabled') : $t('business.disabled'))
+    })
+  },
+  {
+    title: $t('business.actions'),
+    key: 'actions',
+    width: 185,
+    align: 'right',
+    render: row => h(NSpace, { size: 2, wrap: false, justify: 'end' }, {
+      default: () => [
+        h(NButton, { size: 'small', quaternary: true, type: 'primary', loading: testingChannelID.value === row.id, disabled: !canManageAlerts.value, onClick: () => handleTestAlertChannel(row) }, { default: () => $t('business.alert-channel-test') }),
+        h(NButton, { size: 'small', quaternary: true, disabled: !canManageAlerts.value, onClick: () => openEditAlertChannel(row) }, { default: () => $t('business.edit') }),
+        h(NButton, { size: 'small', quaternary: true, type: 'error', disabled: !canManageAlerts.value, onClick: () => handleDeleteAlertChannel(row) }, { default: () => $t('business.delete') })
+      ]
+    })
+  }
+]);
+
+const alertDeliveryColumns = computed<DataTableColumns<Api.Management.AlertDelivery>>(() => [
+  { title: $t('business.alert-delivery-event'), key: 'event_type', minWidth: 190, render: renderAlertEvent },
+  { title: $t('business.alert-channel'), key: 'channel_name', width: 140, ellipsis: { tooltip: true } },
+  {
+    title: $t('business.status'),
+    key: 'state',
+    width: 95,
+    render: row => h(NTag, { size: 'small', type: alertStateTagType(row.state), round: true }, { default: () => alertStateText(row.state) })
+  },
+  { title: $t('business.alert-delivery-attempts'), key: 'attempts', width: 105, render: row => h('span', { class: 'tabular-nums' }, `${row.attempts} / ${row.max_attempts}`) },
+  { title: $t('business.alert-delivery-error'), key: 'last_error', minWidth: 220, ellipsis: { tooltip: true }, render: row => row.last_error || '-' },
+  { title: $t('business.updated-at'), key: 'created_at', width: 165, render: row => formatTime(row.created_at) }
+]);
+
+function setAlertLowBalanceThreshold(value: number | null) {
+  alertRules.upstream_low_balance_threshold = String(value ?? 0);
+}
+
+function openCreateAlertChannel() {
+  editingChannelID.value = null;
+  channelForm.name = '';
+  channelForm.channel_type = 'webhook';
+  channelForm.enabled = true;
+  channelForm.target = '';
+  channelForm.secret = '';
+  channelFormInitialTarget.value = '';
+  editingChannelHasSecret.value = false;
+  clearChannelSecret.value = false;
+  channelModalVisible.value = true;
+}
+
+function openEditAlertChannel(row: Api.Management.AlertChannel) {
+  editingChannelID.value = row.id;
+  channelForm.name = row.name;
+  channelForm.channel_type = row.channel_type;
+  channelForm.enabled = row.enabled;
+  channelForm.target = row.target;
+  channelFormInitialTarget.value = row.target;
+  editingChannelHasSecret.value = row.has_secret;
+  channelForm.secret = '';
+  clearChannelSecret.value = false;
+  channelModalVisible.value = true;
+}
+
+async function handleSaveAlertChannel() {
+  if (!channelForm.name.trim() || !channelForm.target.trim()) return;
+  channelSubmitting.value = true;
+  try {
+    const secret = channelForm.secret.trim();
+    let error: unknown;
+    if (editingChannelID.value) {
+      const target = channelForm.target.trim();
+      const patch: Api.Management.UpdateAlertChannelParams = {
+        name: channelForm.name.trim(),
+        enabled: channelForm.enabled
+      };
+      if (target !== channelFormInitialTarget.value) patch.target = target;
+      if (clearChannelSecret.value) patch.secret = '';
+      else if (secret) patch.secret = secret;
+      const result = await fetchUpdateAlertChannel(editingChannelID.value, patch);
+      error = result.error;
+      if (!error) message.success($t('business.alert-channel-updated'));
+    } else {
+      const payload: Api.Management.CreateAlertChannelParams = {
+        name: channelForm.name.trim(),
+        channel_type: channelForm.channel_type,
+        enabled: channelForm.enabled,
+        target: channelForm.target.trim()
+      };
+      if (channelForm.channel_type === 'webhook' && secret) payload.secret = secret;
+      const result = await fetchCreateAlertChannel(payload);
+      error = result.error;
+      if (!error) message.success($t('business.alert-channel-created'));
+    }
+    if (!error) {
+      channelModalVisible.value = false;
+      await reloadAlertData();
+    }
+  } finally {
+    channelSubmitting.value = false;
+  }
+}
+function handleDeleteAlertChannel(row: Api.Management.AlertChannel) {
+  window.$dialog?.warning({
+    title: $t('business.delete'),
+    content: $t('business.alert-channel-delete-confirm', { name: row.name }),
+    positiveText: $t('common.confirm'),
+    negativeText: $t('common.cancel'),
+    onPositiveClick: async () => {
+      const { error } = await fetchDeleteAlertChannel(row.id);
+      if (!error) {
+        message.success($t('business.alert-channel-deleted'));
+        await reloadAlertData();
+      }
+    }
+  });
+}
+
+async function handleTestAlertChannel(row: Api.Management.AlertChannel) {
+  testingChannelID.value = row.id;
+  try {
+    const { error } = await fetchTestAlertChannel(row.id);
+    if (!error) message.success($t('business.alert-channel-tested'));
+  } finally {
+    testingChannelID.value = null;
+  }
+}
 
 function openEditFXRate(row: Api.Management.FXRateEntry) {
   fxEditingRate.currency = row.currency;
@@ -345,168 +636,265 @@ onMounted(loadSettings);
 <template>
   <div class="flex flex-col gap-16px">
     <NCard :title="$t('business.system-settings')" :bordered="false" class="card-wrapper">
-      <template #header-extra>
-        <NText depth="3">{{ $t('business.updated-at') }}: {{ formatTime(settings.updated_at) }}</NText>
-      </template>
-      <NSpin :show="loading">
-        <NAlert type="info" :show-icon="true" class="mb-24px">
-          {{ $t('business.public-registration-description') }}
-        </NAlert>
-        <NForm
-          ref="formRef"
-          :model="settings"
-          :rules="rules"
-          label-placement="left"
-          label-width="auto"
-          label-align="left"
-          class="max-w-720px"
-        >
-          <NFormItem :label="$t('business.enable-public-registration')" path="registration_organization_id">
-            <div class="w-full">
-              <NSwitch v-model:value="settings.public_registration_enabled" />
-              <div class="mt-8px">
-                <NSelect
-                  v-model:value="settings.registration_organization_id"
-                  :options="orgOptions"
-                  :placeholder="$t('business.select-a-registration-organization')"
-                  clearable
-                />
-              </div>
+    <template #header-extra>
+      <NText depth="3">{{ $t('business.updated-at') }}: {{ formatTime(settings.updated_at) }}</NText>
+    </template>
+    <NSpin :show="loading">
+      <NTabs v-model:value="activeTab" type="line" size="large" animated>
+        <NTabPane name="general" :tab="$t('business.settings-tab-general')">
+          <div class="max-w-860px">
+            <div class="mb-16px">
+              <div class="text-15px font-semibold">{{ $t('business.general-access-section') }}</div>
+              <div class="mt-4px text-12px text-#64748b dark:text-#94a3b8">{{ $t('business.general-access-description') }}</div>
             </div>
-          </NFormItem>
-          <NFormItem :label="$t('business.default-registration-role')" path="registration_role">
-            <NSelect
-              v-model:value="settings.registration_role"
-              :options="roleOptions"
-              :placeholder="$t('business.select-a-default-registration-role')"
-            />
-          </NFormItem>
-          <NFormItem :label="$t('business.require-email-verification')" path="email_verification_required">
-            <NSwitch v-model:value="settings.email_verification_required" :disabled="!emailSettings.enabled" />
-          </NFormItem>
-          <NFormItem :label="$t('business.gateway-base-url')" path="gateway_base_url">
-            <div class="w-full">
-              <NInput
-                v-model:value="settings.gateway_base_url"
-                clearable
-                :placeholder="$t('business.gateway-base-url-placeholder', { origin: autoGatewayOrigin })"
-              />
-              <NText depth="3" class="mt-4px block text-12px">
-                {{ $t('business.gateway-base-url-hint') }}
-              </NText>
+            <NForm ref="formRef" :model="settings" :rules="rules" label-placement="left" label-width="180" label-align="left">
+              <NFormItem :label="$t('business.enable-public-registration')" path="registration_organization_id">
+                <div class="w-full">
+                  <NSwitch v-model:value="settings.public_registration_enabled" />
+                  <NSelect
+                    v-model:value="settings.registration_organization_id"
+                    :options="orgOptions"
+                    :placeholder="$t('business.select-a-registration-organization')"
+                    clearable
+                    class="mt-8px"
+                  />
+                  <NText depth="3" class="mt-4px block text-12px">{{ $t('business.public-registration-description') }}</NText>
+                </div>
+              </NFormItem>
+              <NFormItem :label="$t('business.default-registration-role')" path="registration_role">
+                <NSelect v-model:value="settings.registration_role" :options="roleOptions" :placeholder="$t('business.select-a-default-registration-role')" />
+              </NFormItem>
+              <NFormItem :label="$t('business.require-email-verification')" path="email_verification_required">
+                <div class="w-full">
+                  <NSwitch v-model:value="settings.email_verification_required" :disabled="!emailSettings.enabled" />
+                  <NText depth="3" class="mt-4px block text-12px">{{ $t('business.email-verification-hint') }}</NText>
+                </div>
+              </NFormItem>
+              <NFormItem :label="$t('business.gateway-base-url')" path="gateway_base_url">
+                <div class="w-full">
+                  <NInput
+                    v-model:value="settings.gateway_base_url"
+                    clearable
+                    :placeholder="$t('business.gateway-base-url-placeholder', { origin: autoGatewayOrigin })"
+                  />
+                  <NText depth="3" class="mt-4px block text-12px">{{ $t('business.gateway-base-url-hint') }}</NText>
+                </div>
+              </NFormItem>
+              <NFormItem :label="$t('business.expose-upstream-balance-to-clients')" path="expose_upstream_balance_to_clients">
+                <div class="w-full">
+                  <NSwitch v-model:value="settings.expose_upstream_balance_to_clients" />
+                  <NText depth="3" class="mt-4px block text-12px">{{ $t('business.expose-upstream-balance-to-clients-hint') }}</NText>
+                </div>
+              </NFormItem>
+            </NForm>
+            <div class="mt-16px flex items-center justify-end gap-12px">
+              <NText depth="3" class="text-12px">{{ $t('business.updated-at') }}: {{ formatTime(settings.updated_at) }}</NText>
+              <NButton type="primary" :loading="submitting" :disabled="!settingsLoaded" @click="handleSave">{{ $t('business.save') }}</NButton>
             </div>
-          </NFormItem>
-          <NFormItem :label="$t('business.expose-upstream-balance-to-clients')" path="expose_upstream_balance_to_clients">
-            <div class="w-full">
-              <NSwitch v-model:value="settings.expose_upstream_balance_to_clients" />
-              <NText depth="3" class="mt-4px block text-12px">
-                {{ $t('business.expose-upstream-balance-to-clients-hint') }}
-              </NText>
-            </div>
-          </NFormItem>
-          <div class="flex justify-end">
-            <NButton type="primary" :loading="submitting" :disabled="!settingsLoaded" @click="handleSave">
-              {{ $t('common.update') }}
-            </NButton>
           </div>
-        </NForm>
-      </NSpin>
-    </NCard>
+        </NTabPane>
 
-    <NCard :title="$t('business.email-service')" :bordered="false" class="card-wrapper">
-      <NSpin :show="loading">
-        <NAlert type="info" :show-icon="true" class="mb-24px">
-          {{ $t('business.email-service-description') }}
-        </NAlert>
-        <NForm :model="emailSettings" label-placement="left" label-width="auto" label-align="left" class="max-w-760px">
-          <NFormItem :label="$t('business.enable-email-service')">
+        <NTabPane name="mail-fx" :tab="$t('business.settings-tab-mail-fx')">
+          <div class="mb-16px flex items-center justify-between">
+            <div>
+              <div class="text-15px font-semibold">{{ $t('business.email-service') }}</div>
+              <div class="mt-4px text-12px text-#64748b dark:text-#94a3b8">{{ $t('business.email-service-description') }}</div>
+            </div>
             <NSwitch v-model:value="emailSettings.enabled" />
-          </NFormItem>
-          <NFormItem :label="$t('business.smtp-server')">
-            <div class="flex w-full gap-8px">
-              <NInput v-model:value="emailSettings.smtp_host" placeholder="smtp.example.com" />
-              <NInputNumber v-model:value="emailSettings.smtp_port" :min="1" :max="65535" class="w-140px" />
+          </div>
+          <NForm :model="emailSettings" label-placement="left" label-width="150" label-align="left" class="max-w-860px">
+            <div class="grid grid-cols-1 gap-x-16px md:grid-cols-2">
+              <NFormItem :label="$t('business.smtp-server')">
+                <NInput v-model:value="emailSettings.smtp_host" placeholder="smtp.example.com" />
+              </NFormItem>
+              <NFormItem :label="$t('business.smtp-port')">
+                <NInputNumber v-model:value="emailSettings.smtp_port" :min="1" :max="65535" class="w-full" />
+              </NFormItem>
+              <NFormItem :label="$t('business.smtp-encryption')">
+                <NSelect v-model:value="emailSettings.encryption" :options="encryptionOptions" />
+              </NFormItem>
+              <NFormItem :label="$t('business.smtp-account')">
+                <NInput v-model:value="emailSettings.smtp_username" :placeholder="$t('business.optional-username')" />
+              </NFormItem>
+              <NFormItem :label="$t('business.sender')">
+                <NInput v-model:value="emailSettings.from_name" :placeholder="$t('business.sender-name')" />
+              </NFormItem>
+              <NFormItem :label="$t('business.sender-address')">
+                <NInput v-model:value="emailSettings.from_address" placeholder="omniflux@example.com" />
+              </NFormItem>
+              <NFormItem :label="$t('business.smtp-password')">
+                <NInput
+                  v-model:value="smtpPassword"
+                  type="password"
+                  show-password-on="click"
+                  :placeholder="emailSettings.has_password ? $t('business.password-saved-leave-blank') : $t('business.optional-password')"
+                />
+              </NFormItem>
+              <NFormItem :label="$t('business.public-base-url')">
+                <NInput v-model:value="emailSettings.public_base_url" placeholder="https://example.com" />
+              </NFormItem>
             </div>
-          </NFormItem>
-          <NFormItem :label="$t('business.smtp-encryption')">
-            <NSelect v-model:value="emailSettings.encryption" :options="encryptionOptions" />
-          </NFormItem>
-          <NFormItem :label="$t('business.smtp-account')">
-            <NInput v-model:value="emailSettings.smtp_username" :placeholder="$t('business.optional-username')" />
-          </NFormItem>
-          <NFormItem :label="$t('business.smtp-password')">
-            <NInput
-              v-model:value="smtpPassword"
-              type="password"
-              show-password-on="click"
-              :placeholder="emailSettings.has_password ? $t('business.password-saved-leave-blank') : $t('business.optional-password')"
-            />
-          </NFormItem>
-          <NFormItem :label="$t('business.sender')">
-            <div class="flex w-full gap-8px">
-              <NInput v-model:value="emailSettings.from_name" :placeholder="$t('business.sender-name')" />
-              <NInput v-model:value="emailSettings.from_address" placeholder="omniflux@example.com" />
-            </div>
-          </NFormItem>
-          <NFormItem :label="$t('business.public-base-url')">
-            <NInput v-model:value="emailSettings.public_base_url" placeholder="https://example.com" />
-          </NFormItem>
-          <div class="flex flex-wrap items-center justify-end gap-8px">
+          </NForm>
+          <div class="mb-20px flex flex-wrap items-center justify-end gap-8px rounded-8px border border-#e5e7eb bg-#f8fafc px-12px py-10px dark:border-#2d2d35 dark:bg-#18181c">
             <NInput v-model:value="testRecipient" :placeholder="$t('business.test-recipient')" class="min-w-220px w-240px" />
             <NButton :disabled="!emailSettingsLoaded || !emailSettings.enabled || !testRecipient" :loading="testingEmail" @click="handleTestEmail">
               {{ $t('business.send-test-email') }}
             </NButton>
             <NButton type="primary" :loading="submitting" :disabled="!emailSettingsLoaded || (!emailSettings.enabled && settings.email_verification_required)" @click="handleSaveEmailSettings">
-              {{ $t('common.update') }}
+              {{ $t('business.save') }}
             </NButton>
           </div>
-        </NForm>
-      </NSpin>
-    </NCard>
 
-    <NCard :title="$t('business.fx-rates')" :bordered="false" class="card-wrapper">
-      <template #header-extra>
-        <NSpace align="center">
-          <NTag size="small" :type="fxSyncStatusTagType(fxSettings.last_sync_status)" round>
-            {{ fxSyncStatusText(fxSettings.last_sync_status) }}
-          </NTag>
-          <NText depth="3">{{ fxSettings.last_synced_at ? formatTime(fxSettings.last_synced_at) : '-' }}</NText>
+          <NDivider />
+          <div class="mb-12px flex flex-wrap items-center justify-between gap-12px">
+            <div>
+              <div class="text-15px font-semibold">{{ $t('business.fx-rates') }}</div>
+              <div class="mt-4px text-12px text-#64748b dark:text-#94a3b8">{{ $t('business.fx-rates-description') }}</div>
+            </div>
+            <div class="flex flex-wrap items-center gap-8px">
+              <NTag size="small" :type="fxSyncStatusTagType(fxSettings.last_sync_status)" round>{{ fxSyncStatusText(fxSettings.last_sync_status) }}</NTag>
+              <NText depth="3" class="text-12px">{{ fxSettings.last_synced_at ? formatTime(fxSettings.last_synced_at) : '-' }}</NText>
+              <NSpace align="center" :size="8"><NText>{{ $t('business.fx-auto-sync') }}</NText><NSwitch v-model:value="fxSettings.auto_sync_enabled" /></NSpace>
+              <NInputNumber v-model:value="fxSettings.sync_interval_hours" :min="1" :max="168" size="small" class="w-100px" />
+              <NButton size="small" :loading="fxSaving" :disabled="!fxLoaded" @click="handleSaveFXSettings">{{ $t('business.save') }}</NButton>
+              <NButton size="small" type="primary" secondary :loading="fxSyncing" :disabled="!fxLoaded" @click="handleSyncFXRates">{{ $t('business.fx-sync-now') }}</NButton>
+            </div>
+          </div>
+          <NAlert v-if="fxSettings.last_sync_error" type="warning" :bordered="false" class="mb-12px">{{ fxSettings.last_sync_error }}</NAlert>
+          <NDataTable :columns="fxRateColumns" :data="fxRates" size="small" :bordered="false" :scroll-x="780" />
+        </NTabPane>
+
+        <NTabPane name="alerts" :tab="$t('business.settings-tab-alerts')">
+          <div class="mb-12px flex flex-wrap items-center justify-between gap-12px">
+            <div>
+              <div class="text-15px font-semibold">{{ $t('business.alert-rules') }}</div>
+              <div class="mt-4px text-12px text-#64748b dark:text-#94a3b8">{{ $t('business.alert-rules-description') }}</div>
+            </div>
+            <NButton size="small" type="primary" :loading="alertSaving" :disabled="!alertLoaded || !canManageAlerts" @click="handleSaveAlertRules">
+              {{ $t('business.save-rules') }}
+            </NButton>
+          </div>
+          <div class="grid grid-cols-1 gap-12px md:grid-cols-2">
+            <div v-for="rule in alertRuleCards" :key="rule.key" class="rounded-8px border border-#e5e7eb bg-#fafbfc p-14px dark:border-#2d2d35 dark:bg-#18181c">
+              <div class="flex items-start justify-between gap-12px">
+                <div class="min-w-0">
+                  <div class="text-14px font-medium">{{ rule.title }}</div>
+                  <div class="mt-4px text-12px text-#64748b dark:text-#94a3b8">{{ rule.description }}</div>
+                </div>
+                <NSwitch v-model:value="alertRules[rule.key]" :disabled="!canManageAlerts" />
+              </div>
+              <div
+                v-if="rule.key === 'provider_unhealthy_enabled'"
+                class="mt-10px flex items-center gap-8px text-13px"
+                :class="alertRules.provider_unhealthy_enabled ? '' : 'opacity-50'"
+              >
+                <span>{{ $t('business.alert-consecutive-label') }}</span>
+                <NInputNumber v-model:value="alertRules.provider_unhealthy_consecutive" :min="1" size="small" class="w-96px" :disabled="!alertRules.provider_unhealthy_enabled || !canManageAlerts" />
+                <span>{{ $t('business.alert-consecutive-suffix') }}</span>
+              </div>
+              <div
+                v-if="rule.key === 'upstream_low_balance_enabled'"
+                class="mt-10px flex items-center gap-8px text-13px"
+                :class="alertRules.upstream_low_balance_enabled ? '' : 'opacity-50'"
+              >
+                <span>{{ $t('business.alert-low-balance-label') }}</span>
+                <NInputNumber
+                  :value="Number(alertRules.upstream_low_balance_threshold || 0)"
+                  :min="0"
+                  size="small"
+                  class="w-130px"
+                  :disabled="!alertRules.upstream_low_balance_enabled || !canManageAlerts"
+                  @update:value="setAlertLowBalanceThreshold"
+                />
+                <span>{{ $t('business.alert-low-balance-suffix') }}</span>
+              </div>
+            </div>
+          </div>
+
+          <NDivider />
+          <div class="mb-12px flex flex-wrap items-center justify-between gap-12px">
+            <div class="flex items-center gap-8px">
+              <span class="text-15px font-semibold">{{ $t('business.alert-channels') }}</span>
+              <NTag size="small" round :bordered="false">{{ alertChannels.length }}</NTag>
+            </div>
+            <NSpace>
+              <NButton size="small" :loading="alertRefreshing" @click="reloadAlertData">{{ $t('business.refresh') }}</NButton>
+              <NButton v-if="canManageAlerts" size="small" type="primary" @click="openCreateAlertChannel">{{ $t('business.create-alert-channel') }}</NButton>
+            </NSpace>
+          </div>
+          <NDataTable :columns="alertChannelColumns" :data="alertChannels" size="small" :bordered="false" :scroll-x="1020" />
+
+          <NDivider />
+          <div class="mb-12px flex items-center justify-between gap-12px">
+            <span class="text-15px font-semibold">{{ $t('business.alert-deliveries') }}</span>
+            <NButton size="small" :loading="alertRefreshing" @click="reloadAlertData">{{ $t('business.refresh') }}</NButton>
+          </div>
+          <NDataTable :columns="alertDeliveryColumns" :data="alertDeliveries" size="small" :bordered="false" :scroll-x="920" />
+        </NTabPane>
+      </NTabs>
+    </NSpin>
+
+    <NModal v-model:show="channelModalVisible" preset="card" :title="editingChannelID ? $t('business.edit-alert-channel') : $t('business.create-alert-channel')" class="w-540px max-w-[92vw]">
+      <NForm label-placement="top">
+        <div class="grid grid-cols-1 gap-x-16px sm:grid-cols-2">
+          <NFormItem :label="$t('business.name')">
+            <NInput v-model:value="channelForm.name" :placeholder="$t('business.alert-channel-name-placeholder')" />
+          </NFormItem>
+          <NFormItem :label="$t('business.type')">
+            <NSelect v-model:value="channelForm.channel_type" :options="channelTypeOptions" :disabled="Boolean(editingChannelID)" />
+          </NFormItem>
+        </div>
+        <NFormItem :label="$t('business.alert-channel-target')">
+          <div class="w-full">
+            <NInput
+              v-model:value="channelForm.target"
+              class="w-full"
+              :placeholder="channelForm.channel_type === 'email' ? $t('business.alert-channel-email-placeholder') : $t('business.alert-channel-webhook-placeholder')"
+            />
+            <NText v-if="editingChannelID" depth="3" class="mt-4px block text-12px">{{ $t('business.alert-channel-target-edit-hint') }}</NText>
+          </div>
+        </NFormItem>
+
+        <div v-if="channelForm.channel_type === 'webhook'" class="mb-16px rounded-8px border border-#e5e7eb bg-#f8fafc p-14px dark:border-#2d2d35 dark:bg-#18181c">
+          <div class="flex items-center justify-between gap-12px">
+            <span class="text-14px font-medium">{{ $t('business.alert-channel-secret') }}</span>
+            <NTag v-if="editingChannelID && editingChannelHasSecret" size="small" round :bordered="false" type="success">
+              {{ $t('business.alert-channel-secret-configured') }}
+            </NTag>
+          </div>
+          <NInput
+            v-model:value="channelForm.secret"
+            type="password"
+            show-password-on="click"
+            class="mt-10px w-full"
+            :disabled="clearChannelSecret"
+            :placeholder="editingChannelID && !clearChannelSecret ? $t('business.alert-channel-secret-keep-placeholder') : $t('business.optional-password')"
+          />
+          <div class="mt-10px flex items-center justify-between gap-12px">
+            <NCheckbox v-if="editingChannelID" v-model:checked="clearChannelSecret" class="shrink-0 whitespace-nowrap">
+              {{ $t('business.alert-channel-clear-secret') }}
+            </NCheckbox>
+            <NText depth="3" class="text-right text-11px">{{ $t('business.alert-channel-hmac-hint') }}</NText>
+          </div>
+        </div>
+
+        <div class="mb-4px flex items-center justify-between rounded-8px border border-#e5e7eb px-14px py-10px dark:border-#2d2d35">
+          <div>
+            <div class="text-14px">{{ $t('business.enable-channel') }}</div>
+            <NText depth="3" class="text-12px">{{ $t('business.enable-channel-description') }}</NText>
+          </div>
+          <NSwitch v-model:value="channelForm.enabled" />
+        </div>
+      </NForm>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="channelModalVisible = false">{{ $t('common.cancel') }}</NButton>
+          <NButton type="primary" :loading="channelSubmitting" :disabled="!channelForm.name || !channelForm.target" @click="handleSaveAlertChannel">
+            {{ $t('business.save') }}
+          </NButton>
         </NSpace>
       </template>
-      <NSpin :show="loading">
-        <NAlert type="info" :show-icon="true" class="mb-16px">
-          {{ $t('business.fx-rates-description') }}
-        </NAlert>
-        <div class="mb-16px flex flex-wrap items-center justify-between gap-12px">
-          <NSpace align="center" :size="16">
-            <NSpace align="center" :size="8">
-              <NText>{{ $t('business.fx-auto-sync') }}</NText>
-              <NSwitch v-model:value="fxSettings.auto_sync_enabled" />
-            </NSpace>
-            <NSpace align="center" :size="8">
-              <NText>{{ $t('business.fx-sync-interval') }}</NText>
-              <NInputNumber
-                v-model:value="fxSettings.sync_interval_hours"
-                :min="1"
-                :max="168"
-                size="small"
-                class="w-110px"
-              />
-            </NSpace>
-            <NButton size="small" :loading="fxSaving" :disabled="!fxLoaded" @click="handleSaveFXSettings">
-              {{ $t('common.update') }}
-            </NButton>
-          </NSpace>
-          <NButton type="primary" secondary size="small" :loading="fxSyncing" :disabled="!fxLoaded" @click="handleSyncFXRates">
-            {{ $t('business.fx-sync-now') }}
-          </NButton>
-        </div>
-        <NAlert v-if="fxSettings.last_sync_error" type="warning" :bordered="false" class="mb-12px">
-          {{ fxSettings.last_sync_error }}
-        </NAlert>
-        <NDataTable :columns="fxRateColumns" :data="fxRates" size="small" :bordered="false" :scroll-x="780" />
-      </NSpin>
-    </NCard>
+    </NModal>
 
     <NModal v-model:show="fxRateModalVisible" preset="card" :title="$t('business.fx-edit-rate-title', { currency: fxEditingRate.currency })" class="max-w-440px">
       <NForm label-placement="top">
@@ -527,8 +915,7 @@ onMounted(loadSettings);
         </NSpace>
       </template>
     </NModal>
+    </NCard>
   </div>
 </template>
-
 <style scoped></style>
-
