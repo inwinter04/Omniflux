@@ -152,6 +152,7 @@ const sourceFilterOptions = computed(() => [
 const protocolFilterOptions = computed(() => [
   { label: $t('business.protocol-openai-chat'), value: 'openai_chat' },
   { label: $t('business.protocol-openai-responses'), value: 'openai_responses' },
+  { label: $t('business.protocol-openai-embeddings'), value: 'openai_embeddings' },
   { label: $t('business.protocol-anthropic-messages'), value: 'anthropic_messages' },
   { label: $t('business.protocol-gemini-native'), value: 'gemini_native' }
 ]);

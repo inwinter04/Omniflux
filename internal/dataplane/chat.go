@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -32,6 +33,11 @@ func parseChatRequest(w http.ResponseWriter, r *http.Request) (chatRequestMeta, 
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxChatBodyBytes))
 	if err := decoder.Decode(&raw); err != nil {
 		apiError(w, http.StatusBadRequest, "invalid_request", "Request body is not valid JSON.", apiErrorOptions{Reason: "invalid_json", Detail: err.Error()})
+		return chatRequestMeta{}, nil, false
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		apiError(w, http.StatusBadRequest, "invalid_request", "Request body must contain exactly one JSON object.", apiErrorOptions{Reason: "invalid_json"})
 		return chatRequestMeta{}, nil, false
 	}
 	meta := chatRequestMeta{}
@@ -77,6 +83,10 @@ func parseChatRequest(w http.ResponseWriter, r *http.Request) (chatRequestMeta, 
 	var input []schemas.ChatMessage
 	if err := json.Unmarshal(meta.Messages, &input); err != nil {
 		apiError(w, http.StatusBadRequest, "invalid_request", "The messages parameter is invalid.", apiErrorOptions{Reason: "invalid_messages", Param: "messages", Detail: err.Error()})
+		return chatRequestMeta{}, nil, false
+	}
+	if len(input) == 0 {
+		apiError(w, http.StatusBadRequest, "invalid_request", "The messages parameter must contain at least one message.", apiErrorOptions{Reason: "invalid_messages", Param: "messages"})
 		return chatRequestMeta{}, nil, false
 	}
 	return meta, input, true

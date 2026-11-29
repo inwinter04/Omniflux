@@ -3,6 +3,8 @@ package dataplane
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -30,6 +32,11 @@ func parseEmbeddingRequest(w http.ResponseWriter, r *http.Request) (embeddingReq
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxEmbeddingBodyBytes))
 	if err := decoder.Decode(&raw); err != nil {
 		apiError(w, http.StatusBadRequest, "invalid_request", "Request body is not valid JSON.", apiErrorOptions{Reason: "invalid_json", Detail: err.Error()})
+		return embeddingRequestMeta{}, false
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		apiError(w, http.StatusBadRequest, "invalid_request", "Request body must contain exactly one JSON object.", apiErrorOptions{Reason: "invalid_json"})
 		return embeddingRequestMeta{}, false
 	}
 	if raw.Model == "" {
@@ -107,7 +114,7 @@ func (d Deps) Embeddings(w http.ResponseWriter, r *http.Request) {
 		embeddingTokens += max((len(text)+2)/3, 1)
 	}
 	requestID := requestIDFromContext(r.Context())
-	r = r.WithContext(withUpstreamTraceMetadata(r.Context(), requestID.String(), ClientProtocolOpenAIChat))
+	r = r.WithContext(withUpstreamTraceMetadata(r.Context(), requestID.String(), ClientProtocolOpenAIEmbeddings))
 	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(chain, embeddingTokens, 0)) {
 		return
 	}
@@ -123,6 +130,7 @@ func (d Deps) Embeddings(w http.ResponseWriter, r *http.Request) {
 	fallbacks := fallbackTracker{ctx: r.Context()}
 	var served candidate
 	var resp *schemas.BifrostEmbeddingResponse
+	var bifrostErr *schemas.BifrostError
 	var bctx *schemas.BifrostContext
 	pendingRecorded := false
 
@@ -208,7 +216,7 @@ items:
 			Input:    items,
 		}
 
-		resp, bifrostErr := d.Engine.Client().EmbeddingRequest(bctx, req)
+		resp, bifrostErr = d.Engine.Client().EmbeddingRequest(bctx, req)
 		cancelAttempt()
 		attemptMS := int(time.Since(attemptStart).Milliseconds())
 		if bifrostErr == nil && resp != nil {
@@ -271,7 +279,7 @@ items:
 			}
 		}
 		if pendingRecorded {
-			d.recordChainFailureWithProtocol(r.Context(), &keyCtx, requestID, chain, attempts, lastErr, start, nil, usageSnapshot{}, ClientProtocolOpenAIChat)
+			d.recordChainFailureWithProtocol(r.Context(), &keyCtx, requestID, chain, attempts, lastErr, start, nil, usageSnapshot{}, ClientProtocolOpenAIEmbeddings)
 		}
 		if sawCircuitDenial && lastErr.StatusCode != nil && *lastErr.StatusCode == http.StatusServiceUnavailable {
 			apiError(w, http.StatusServiceUnavailable, "circuit_breaker_saturated", "All upstream embedding candidates are circuit-breaker saturated.", apiErrorOptions{Reason: "circuit_breaker_saturated"})
@@ -319,7 +327,7 @@ items:
 		InputTokens:   inputTokens,
 		OutputTokens:  outputTokens,
 		CachedTokens:  cachedTokens,
-		Protocol:      ClientProtocolOpenAIChat,
+		Protocol:      ClientProtocolOpenAIEmbeddings,
 		Cost:          cost,
 		Currency:      currencyOf(served),
 		TotalMS:       total,

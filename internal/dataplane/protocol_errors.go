@@ -11,8 +11,10 @@ import (
 )
 
 const (
-	ClientProtocolOpenAIChat        = "openai_chat"
-	ClientProtocolOpenAIResponses   = "openai_responses"
+	ClientProtocolOpenAIChat      = "openai_chat"
+	ClientProtocolOpenAIResponses = "openai_responses"
+	// openai_embeddings 只用于用量与链路追踪；writeProtocolError 的 OpenAI 分支目前只接受 Chat 与 Responses，错误响应分派不要单独改用该常量。
+	ClientProtocolOpenAIEmbeddings  = "openai_embeddings"
 	ClientProtocolAnthropicMessages = "anthropic_messages"
 	ClientProtocolGeminiNative      = "gemini_native"
 )

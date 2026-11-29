@@ -375,6 +375,67 @@ func TestBudgetReservationLifecycle(t *testing.T) {
 		}
 	})
 
+	t.Run("embedding usage records use embeddings protocol", func(t *testing.T) {
+		fixture := setupBudgetTestEnv(t, "BudgetEmbedding", "100", "nonstream", false)
+		code, raw := doDataJSON(t, http.MethodPost, "/v1/embeddings", map[string]any{
+			"model": "BudgetEmbedding-model", "input": "embedding request",
+		}, fixture.key)
+		if code != http.StatusOK {
+			t.Fatalf("successful embedding status = %d body = %#v", code, raw)
+		}
+		body := raw.(map[string]any)
+		if body["object"] != "list" || body["model"] != "BudgetEmbedding-model" {
+			t.Fatalf("embedding response identity = %#v", body)
+		}
+		items := body["data"].([]any)
+		if len(items) != 1 {
+			t.Fatalf("embedding items = %d, want 1", len(items))
+		}
+		item := items[0].(map[string]any)
+		if item["object"] != "embedding" || item["index"].(float64) != 0 {
+			t.Fatalf("embedding item = %#v", item)
+		}
+		vector := item["embedding"].([]any)
+		if len(vector) != 2 || vector[0].(float64) != 0.1 || vector[1].(float64) != 0.2 {
+			t.Fatalf("embedding vector = %#v", vector)
+		}
+		usage := body["usage"].(map[string]any)
+		if usage["prompt_tokens"].(float64) != 0 || usage["total_tokens"].(float64) != 0 {
+			t.Fatalf("embedding usage = %#v", usage)
+		}
+		var state, protocol string
+		if err := env.pool.QueryRow(t.Context(),
+			`SELECT state, protocol FROM usage_records WHERE model_service_id = $1 ORDER BY created_at DESC LIMIT 1`,
+			fixture.serviceID).Scan(&state, &protocol); err != nil {
+			t.Fatal(err)
+		}
+		if state != "success" {
+			t.Fatalf("successful embedding state = %s", state)
+		}
+		if protocol != "openai_embeddings" {
+			t.Fatalf("successful embedding protocol = %s", protocol)
+		}
+
+		failed := setupBudgetTestEnv(t, "BudgetEmbeddingFailed", "100", "fail-nonstream", false)
+		code, _ = doDataJSON(t, http.MethodPost, "/v1/embeddings", map[string]any{
+			"model": "BudgetEmbeddingFailed-model", "input": "embedding request",
+		}, failed.key)
+		if code != http.StatusBadGateway {
+			t.Fatalf("failed embedding status = %d, want bad gateway", code)
+		}
+		if err := env.pool.QueryRow(t.Context(),
+			`SELECT state, protocol FROM usage_records WHERE model_service_id = $1 ORDER BY created_at DESC LIMIT 1`,
+			failed.serviceID).Scan(&state, &protocol); err != nil {
+			t.Fatal(err)
+		}
+		if state != "failed" {
+			t.Fatalf("failed embedding state = %s", state)
+		}
+		if protocol != "openai_embeddings" {
+			t.Fatalf("failed embedding protocol = %s", protocol)
+		}
+	})
+
 	t.Run("stream interruption settles observed tokens", func(t *testing.T) {
 		fixture := setupBudgetTestEnv(t, "BudgetStream", "100", "stream", false)
 		payload, _ := json.Marshal(map[string]any{

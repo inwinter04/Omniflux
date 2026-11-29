@@ -199,7 +199,7 @@ onMounted(load);
     <template #header-extra>
       <NButton type="primary" :disabled="!canManage" @click="resetForm">{{ $t('business.oidc-add-provider') }}</NButton>
     </template>
-    <NDataTable :columns="columns" :data="providers" :loading="loading" :bordered="false" :scroll-x="1120" />
+    <NDataTable :columns="columns" :data="providers" :loading="loading" :bordered="false" :scroll-x="1080" />
   </NCard>
 
   <NDrawer v-model:show="showEditor" :width="520" placement="right">

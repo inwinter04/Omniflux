@@ -583,6 +583,8 @@ export function apiProtocolText(protocol?: string | null) {
       return $t('business.protocol-openai-chat');
     case 'openai_responses':
       return $t('business.protocol-openai-responses');
+    case 'openai_embeddings':
+      return $t('business.protocol-openai-embeddings');
     case 'anthropic_messages':
       return $t('business.protocol-anthropic-messages');
     case 'gemini_native':

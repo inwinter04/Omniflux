@@ -1904,6 +1904,7 @@ const local: App.I18n.Schema = {
     'all-protocols': 'All Protocols',
     'protocol-openai-chat': 'OpenAI Chat',
     'protocol-openai-responses': 'OpenAI Responses',
+    'protocol-openai-embeddings': 'OpenAI Embeddings',
     'protocol-anthropic-messages': 'Anthropic Messages',
     'protocol-gemini-native': 'Gemini Native',
     'protocol-azure-openai': 'Azure OpenAI',
