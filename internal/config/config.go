@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ type Config struct {
 	ShutdownDrainSeconds int
 	RateLimitPerMin      int
 	BudgetFailOpen       bool
+	TrustedProxies       []netip.Prefix
 }
 
 func Load() (Config, error) {
@@ -43,6 +45,7 @@ func Load() (Config, error) {
 		ShutdownDrainSeconds: getenvDrainSeconds("OMNIFLUX_SHUTDOWN_DRAIN_SECONDS", 30),
 		RateLimitPerMin:      getenvInt("OMNIFLUX_RATE_LIMIT_PER_MIN", 60),
 		BudgetFailOpen:       getenvBool("OMNIFLUX_BUDGET_FAIL_OPEN", false),
+		TrustedProxies:       nil,
 	}
 	masterKey, err := base64.StdEncoding.DecodeString(os.Getenv("OMNIFLUX_MASTER_KEY"))
 	if err != nil {
@@ -61,10 +64,52 @@ func Load() (Config, error) {
 	if c.BootstrapEmail == "" || !strings.Contains(c.BootstrapEmail, "@") {
 		return c, errors.New("OMNIFLUX_BOOTSTRAP_EMAIL is invalid")
 	}
+	trustedProxies, err := parseTrustedProxies(os.Getenv("OMNIFLUX_TRUSTED_PROXIES"))
+	if err != nil {
+		return c, err
+	}
+	c.TrustedProxies = trustedProxies
 	if err := auth.ValidatePassword(c.BootstrapPassword); err != nil {
 		return c, errors.New("OMNIFLUX_BOOTSTRAP_PASSWORD must be 8-128 characters and include both letters and numbers")
 	}
 	return c, nil
+}
+
+// parseTrustedProxies 解析安全边界配置；任何非空配置项非法都直接拒绝启动。
+func parseTrustedProxies(value string) ([]netip.Prefix, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	items := strings.Split(value, ",")
+	prefixes := make([]netip.Prefix, 0, len(items))
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			return nil, fmt.Errorf("OMNIFLUX_TRUSTED_PROXIES contains an empty item")
+		}
+		var prefix netip.Prefix
+		var err error
+		if strings.Contains(item, "/") {
+			prefix, err = netip.ParsePrefix(item)
+			if err == nil {
+				prefix = prefix.Masked()
+			}
+		} else {
+			var addr netip.Addr
+			addr, err = netip.ParseAddr(item)
+			if err == nil {
+				// IPv4 映射地址按普通 IPv4 处理,与解析对端地址时的还原保持一致。
+				addr = addr.Unmap()
+				prefix = netip.PrefixFrom(addr, addr.BitLen())
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("invalid OMNIFLUX_TRUSTED_PROXIES item %q: %w", item, err)
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
 }
 
 func getenv(key, fallback string) string {

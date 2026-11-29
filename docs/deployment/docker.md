@@ -112,3 +112,5 @@ location / {
     proxy_read_timeout 600s;
 }
 ```
+
+Nginx 与 Omniflux 同机直连时，为应用容器设置 `OMNIFLUX_TRUSTED_PROXIES=127.0.0.1/32`，并用防火墙阻止绕过 Nginx 直连。`X-Forwarded-For` 必须由最外层代理追加，不能原样透传客户端发来的链；不配置该变量时保留旧行为，IP 白名单仍可能被伪造头绕过。

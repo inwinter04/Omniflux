@@ -52,6 +52,22 @@ Omniflux 内置了标准的云原生探针端点，适合接入 Kubernetes 或 D
 
 停机时会先触发上述 draining 状态，再在 `OMNIFLUX_SHUTDOWN_DRAIN_SECONDS`（默认 30 秒）内等待常规请求与 SSE 自然完成。超出窗口的长流会被取消，并以 `interrupted` 完成用量和预算定稿。
 
+## 可信代理与来源 IP 运维
+
+需要安全使用 API Key IP 白名单、登录审计或基于 IP 的管理面限流时，配置 `OMNIFLUX_TRUSTED_PROXIES`。例如应用由本机 Nginx 直连时：
+
+```bash
+OMNIFLUX_TRUSTED_PROXIES=127.0.0.1/32
+```
+
+同时用防火墙或安全组只允许代理访问 Omniflux 端口。Nginx 必须追加链：
+
+```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+不要原样透传客户端请求中的 `X-Forwarded-For`；该头可能已被客户端伪造。配置为空时保留 legacy 行为，来源 IP 仍可被伪造，排障时应同时核对代理链与 trusted 列表。
+
 ## 指标采集与 Prometheus 监控
 
 系统在 `/metrics` 输出以下 Prometheus 指标。HTTP `path` 标签使用 Chi 路由模板，未匹配路由统一为 `unmatched`，不会写入原始 URL path；在端点匹配前被中间件拒绝的请求可能记录父模板（如 `/v1/*`）。

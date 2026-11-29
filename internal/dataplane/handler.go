@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,6 +41,7 @@ type Deps struct {
 	FX                    *fx.Service
 	APIKeyPepper          string
 	BudgetFailOpen        bool
+	TrustedProxies        []netip.Prefix
 	Alerts                *alerts.Service
 	OnTransportError      func(providerKey string)
 	QueryUpstreamBalances func(ctx context.Context, orgID, projectID uuid.UUID) ([]UpstreamQuotaItem, error)

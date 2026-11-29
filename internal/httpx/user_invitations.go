@@ -236,7 +236,7 @@ func (d ServerDeps) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 		if tag.RowsAffected() == 0 {
 			return pgx.ErrNoRows
 		}
-		secret, sessionErr := d.Auth.CreateWithTx(r.Context(), tx, userID, clientIP(r), r.UserAgent())
+		secret, sessionErr := d.Auth.CreateWithTx(r.Context(), tx, userID, d.clientIP(r), r.UserAgent())
 		if sessionErr != nil {
 			return sessionErr
 		}

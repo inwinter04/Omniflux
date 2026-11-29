@@ -20,6 +20,15 @@ Omniflux 遵循标准的 12-Factor 原则，所有运行时行为均由系统环
 | `OMNIFLUX_OTEL_CAPTURE_CONTENT` | 否 | `false` | 当前保留的正文捕获开关；当前版本无论取值如何，Span 始终为 metadata-only，绝不包含提示词、响应正文或凭据 |
 | `OMNIFLUX_SHUTDOWN_DRAIN_SECONDS` | 否 | `30` | 停机时等待在途 HTTP/SSE 自然完成的秒数；非整数或 `<=0` 回退为 `30`，大于 `600` 时截断为 `600` |
 | `OMNIFLUX_BUDGET_FAIL_OPEN` | 否 | `false` | 预算数据库事务异常时的策略：默认 `false` 严格 fail-closed 并返回 503 `budget_unavailable`；仅显式设为 `true` 时记录警告并放行 |
+| `OMNIFLUX_TRUSTED_PROXIES` | 否 | 空 | 可信代理的 IP 或 CIDR，用英文逗号分隔；任一非空项非法时拒绝启动 |
+
+### 可信代理与客户端 IP
+
+`OMNIFLUX_TRUSTED_PROXIES` 默认为空。**升级后未配置时行为不变**：服务继续按旧行为读取 `X-Forwarded-For` 最左项；因此**没有可信代理边界时，API Key `allowed_cidrs` 仍然可以被客户端伪造转发头绕过**。
+
+配置非空后，直连地址必须在列表内才会采信 `X-Forwarded-For`；应用从右往左跳过可信代理，返回第一个不属于可信代理的地址。转发链任一项非法、配置非空但直连不可信时，都使用直连地址。此时 chi `RealIP` 中间件停用，`X-Real-IP` 和 `True-Client-IP` 不再改变客户端 IP。
+
+示例：`OMNIFLUX_TRUSTED_PROXIES=10.0.0.8,192.168.0.0/24,2001:db8::/32`。只列应用直连的代理和链内自有代理，禁止 `0.0.0.0/0`、`::/0` 或过宽私网；还必须用防火墙或安全组阻止绕过代理直连。最外层代理必须**追加**转发链（例如 Nginx 的 `$proxy_add_x_forwarded_for`），不能原样透传客户端发来的头。
 
 ## OpenTelemetry 与停机排空
 

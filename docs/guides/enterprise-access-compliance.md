@@ -20,6 +20,8 @@ https://你的域名/api/v1/auth/oidc/{provider_id}/callback
 - `max_concurrency`：跨副本共享的最大并发数，必须为正整数；清空表示不限制。
 - `allowed_cidrs`：每行或逗号分隔一个 IP/CIDR。单个 IPv4/IPv6 地址分别规范化为 `/32`、`/128`。留空表示不限制来源 IP。
 
+`allowed_cidrs` 的安全性依赖可信代理边界。未配置 `OMNIFLUX_TRUSTED_PROXIES` 时，来源 IP 沿用可被伪造的 XFF 旧行为，白名单不能防御不可信直连。安全使用时只配置直连及链内自有代理，防火墙阻止绕过代理，并确保最外层代理追加而不是原样透传转发链。
+
 并发租约优先存储在 Redis，请求结束后释放；Redis 不可用时降级为当前进程计数。进程异常退出后，Redis 租约会在五分钟后自动过期。
 
 ## Payload 留痕与保留期

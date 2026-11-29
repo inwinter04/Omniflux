@@ -20,6 +20,15 @@ Omniflux follows 12-Factor principles, configuring all runtime behavior through 
 | `OMNIFLUX_OTEL_CAPTURE_CONTENT` | No | `false` | Reserved content-capture switch; in the current version, spans are always metadata-only regardless of this setting and never contain prompts, response bodies, or credentials |
 | `OMNIFLUX_SHUTDOWN_DRAIN_SECONDS` | No | `30` | Seconds allowed for established HTTP/SSE requests to finish during shutdown; non-integers and values `<=0` fall back to `30`, and values above `600` are clamped to `600` |
 | `OMNIFLUX_BUDGET_FAIL_OPEN` | No | `false` | Policy for budget database failures: `false` by default fails closed with 503 `budget_unavailable`; only an explicit `true` logs a warning and allows the request |
+| `OMNIFLUX_TRUSTED_PROXIES` | No | empty | Trusted proxy IP addresses/CIDRs separated by commas; any non-empty invalid item rejects startup |
+
+### Trusted proxies and client IP
+
+`OMNIFLUX_TRUSTED_PROXIES` is empty by default. **Upgrading without setting it keeps the existing behavior**: Omniflux continues to read the leftmost `X-Forwarded-For` value. Therefore, **without a trusted-proxy boundary, API Key `allowed_cidrs` can still be bypassed with a forged forwarded header**.
+
+When the value is non-empty, the direct peer must be trusted before `X-Forwarded-For` is accepted. Omniflux walks right-to-left, skips trusted proxies, and returns the first address outside the list. If any chain item is invalid, or the direct peer is not trusted, it uses the direct address. In this mode chi's `RealIP` middleware is disabled, so `X-Real-IP` and `True-Client-IP` no longer change the client IP.
+
+Example: `OMNIFLUX_TRUSTED_PROXIES=10.0.0.8,192.168.0.0/24,2001:db8::/32`. List only the direct proxy and internal proxies in the chain; never use `0.0.0.0/0`, `::/0`, or an overly broad private range. Also use a firewall or security group to prevent bypassing the proxy. The outermost proxy must **append** to the chain (for example, Nginx's `$proxy_add_x_forwarded_for`) and must not pass through a header supplied by the client unchanged.
 
 ## OpenTelemetry and Shutdown Draining
 

@@ -2,6 +2,9 @@ package config
 
 import (
 	"encoding/base64"
+	"net/netip"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -76,5 +79,59 @@ func TestLoadTelemetryOverrides(t *testing.T) {
 	}
 	if cfg.OTELServiceName != "gateway-test" || !cfg.OTELCaptureContent {
 		t.Fatalf("unexpected telemetry config: %+v", cfg)
+	}
+}
+
+func TestLoadTrustedProxies(t *testing.T) {
+	tests := []struct {
+		name      string
+		value     string
+		want      []netip.Prefix
+		wantError string
+	}{
+		{name: "unset is legacy", value: "", want: nil},
+		{name: "whitespace is legacy", value: " ", want: nil},
+		{
+			name:  "mixed addresses and CIDRs",
+			value: "10.0.0.8, 192.168.0.0/24,2001:db8::1",
+			want: []netip.Prefix{
+				netip.PrefixFrom(netip.MustParseAddr("10.0.0.8"), 32),
+				netip.MustParsePrefix("192.168.0.0/24").Masked(),
+				netip.PrefixFrom(netip.MustParseAddr("2001:db8::1"), 128),
+			},
+		},
+		{
+			name:  "unmasked CIDR is normalized",
+			value: "192.168.1.9/24",
+			want:  []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")},
+		},
+		{
+			name:  "IPv4-mapped address is normalized to IPv4",
+			value: "::ffff:10.0.0.8",
+			want:  []netip.Prefix{netip.PrefixFrom(netip.MustParseAddr("10.0.0.8"), 32)},
+		},
+		{name: "invalid address", value: "10.0.0.256", wantError: `invalid OMNIFLUX_TRUSTED_PROXIES item "10.0.0.256"`},
+		{name: "invalid CIDR", value: "10.0.0.0/33", wantError: `invalid OMNIFLUX_TRUSTED_PROXIES item "10.0.0.0/33"`},
+		{name: "empty item", value: "10.0.0.8,,192.168.0.1", wantError: "empty item"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setRequiredTestEnv(t)
+			t.Setenv("OMNIFLUX_TRUSTED_PROXIES", tt.value)
+			cfg, err := Load()
+			if tt.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("error = %v, want contains %q", err, tt.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(cfg.TrustedProxies, tt.want) {
+				t.Fatalf("trusted proxies = %v, want %v", cfg.TrustedProxies, tt.want)
+			}
+		})
 	}
 }

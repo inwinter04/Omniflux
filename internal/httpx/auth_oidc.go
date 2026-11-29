@@ -236,7 +236,7 @@ func (d ServerDeps) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 		`, uuid.New(), providerID, claims.Subject, userID, claims.Email); err != nil {
 			return err
 		}
-		sessionSecret, err = d.Auth.CreateWithTx(r.Context(), tx, userID, clientIP(r), r.UserAgent())
+		sessionSecret, err = d.Auth.CreateWithTx(r.Context(), tx, userID, d.clientIP(r), r.UserAgent())
 		if err != nil {
 			return err
 		}
@@ -288,7 +288,7 @@ func (d ServerDeps) recordOIDCAuth(r *http.Request, provider auth.OIDCProvider, 
 		INSERT INTO audit_events(organization_id, actor_user_id, actor_type, action, resource_type, resource_id, result, after_state, ip_address, user_agent)
 		VALUES ($1,$2,'user',$3,'oidc_provider',$4,$5,$6,$7,$8)
 	`, provider.OrganizationID, nullableUUID(userID), action, provider.ID.String(), result,
-		auditJSON(map[string]any{"reason": reason}), nullableInet(clientIP(r)), r.UserAgent())
+		auditJSON(map[string]any{"reason": reason}), nullableInet(d.clientIP(r)), r.UserAgent())
 }
 
 func requestOrigin(r *http.Request) string {

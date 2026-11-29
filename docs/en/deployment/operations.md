@@ -40,6 +40,22 @@ Requires only `OMNIFLUX_DATABASE_URL`. Passwords must be 8–128 characters cont
 
 Shutdown sets the draining state first, then allows established HTTP requests and SSE streams to finish within `OMNIFLUX_SHUTDOWN_DRAIN_SECONDS` (30 seconds by default). Streams that exceed the window are cancelled and finalized as `interrupted`, including usage and budget settlement.
 
+## Trusted proxies and source-IP operations
+
+Configure `OMNIFLUX_TRUSTED_PROXIES` when you need to safely use API Key IP whitelists, login auditing, or IP-based management-plane rate limiting. If local Nginx connects directly to Omniflux, use:
+
+```bash
+OMNIFLUX_TRUSTED_PROXIES=127.0.0.1/32
+```
+
+Also allow only the proxy to reach the Omniflux port through a firewall or security group. Nginx must append to the chain:
+
+```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+Do not pass through the client's `X-Forwarded-For` unchanged; that header may already have been forged by the client. An empty value keeps the legacy behavior, where the source IP can still be forged. When troubleshooting, inspect both the proxy chain and the trusted list.
+
 ## Prometheus Metrics
 
 Scrape Prometheus metrics at `/metrics`. The HTTP `path` label is the Chi route template, with `unmatched` for unmatched routes; raw URL paths are never used. Requests rejected by middleware before endpoint matching can use a parent template such as `/v1/*`.

@@ -58,7 +58,7 @@ func (d ServerDeps) ResendEmailVerification(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	email := normalizeEmail(body.Email)
-	ip := clientIP(r)
+	ip := d.clientIP(r)
 	if !d.allowEmailTokenRequest(r.Context(), ip, "verification", email) {
 		adminError(w, http.StatusTooManyRequests, "EMAIL_TOKEN_RATE_LIMITED", "too-many-email-token-requests", emailRetryParams())
 		return
@@ -103,7 +103,7 @@ func (d ServerDeps) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := normalizeEmail(body.Email)
-	ip := clientIP(r)
+	ip := d.clientIP(r)
 	if !d.allowEmailTokenRequest(r.Context(), ip, "reset", email) {
 		adminError(w, http.StatusTooManyRequests, "EMAIL_TOKEN_RATE_LIMITED", "too-many-email-token-requests", emailRetryParams())
 		return
@@ -147,7 +147,7 @@ func (d ServerDeps) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	if !decodeStrictJSON(w, r, &body) {
 		return
 	}
-	ip := clientIP(r)
+	ip := d.clientIP(r)
 	if !d.allowEmailTokenRequest(r.Context(), ip, "reset", body.Token) {
 		adminError(w, http.StatusTooManyRequests, "EMAIL_TOKEN_RATE_LIMITED", "too-many-email-token-requests", emailRetryParams())
 		return
@@ -232,7 +232,7 @@ func (d ServerDeps) consumeEmailVerification(r *http.Request, token string) (ema
 		if tag.RowsAffected() == 0 {
 			return pgx.ErrNoRows
 		}
-		secret, sessionErr := d.Auth.CreateWithTx(r.Context(), tx, record.UserID.UUID, clientIP(r), r.UserAgent())
+		secret, sessionErr := d.Auth.CreateWithTx(r.Context(), tx, record.UserID.UUID, d.clientIP(r), r.UserAgent())
 		if sessionErr != nil {
 			return sessionErr
 		}

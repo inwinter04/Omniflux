@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"sync/atomic"
 	"time"
 
@@ -41,6 +42,7 @@ type ServerDeps struct {
 	ReloadEngine    func(context.Context) error
 	RateLimitPerMin int
 	BudgetFailOpen  bool
+	TrustedProxies  []netip.Prefix
 	Draining        *atomic.Bool
 	Streams         *dataplane.StreamTracker
 }
@@ -50,7 +52,12 @@ func New(deps ServerDeps) http.Handler {
 		deps.Alerts = alerts.NewService(deps.Pool, deps.Mailer, deps.MasterKey, deps.Logger)
 	}
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID, middleware.RealIP, middleware.Recoverer)
+	r.Use(middleware.RequestID)
+	// 可信代理配置成为安全边界后，不能再让 RealIP 先把直连地址改写成可伪造的转发头。
+	if len(deps.TrustedProxies) == 0 {
+		r.Use(middleware.RealIP)
+	}
+	r.Use(middleware.Recoverer)
 	r.Use(func(next http.Handler) http.Handler { return observabilityMiddleware(deps.Logger, next) })
 	r.Get("/livez", func(w http.ResponseWriter, _ *http.Request) {
 		JSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -90,6 +97,7 @@ func New(deps ServerDeps) http.Handler {
 		FX:                    deps.FX,
 		APIKeyPepper:          deps.APIKeyPepper,
 		BudgetFailOpen:        deps.BudgetFailOpen,
+		TrustedProxies:        deps.TrustedProxies,
 		OnTransportError:      onTransportError,
 		QueryUpstreamBalances: deps.queryAuthorizedUpstreamBalances,
 		Streams:               deps.Streams,

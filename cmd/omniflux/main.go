@@ -169,6 +169,7 @@ func runWithContext(parent context.Context) error {
 		},
 		RateLimitPerMin: cfg.RateLimitPerMin,
 		BudgetFailOpen:  cfg.BudgetFailOpen,
+		TrustedProxies:  cfg.TrustedProxies,
 		Draining:        draining,
 		Streams:         streams,
 	})

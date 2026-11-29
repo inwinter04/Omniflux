@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -43,16 +45,29 @@ type integrationEnv struct {
 }
 
 var itEnv *integrationEnv
-var integrationBudgetFailOpen bool
+var integrationOptionsValue integrationOptions
+
+type integrationOptions struct {
+	budgetFailOpen bool
+	trustedProxies []netip.Prefix
+}
 
 func setupIntegration(t *testing.T) *integrationEnv {
 	return setupIntegrationWithBudgetFailOpen(t, false)
 }
 
 func setupIntegrationWithBudgetFailOpen(t *testing.T, failOpen bool) *integrationEnv {
+	return setupIntegrationWithOptions(t, integrationOptions{budgetFailOpen: failOpen})
+}
+
+func setupIntegrationWithTrustedProxies(t *testing.T, trustedProxies []netip.Prefix) *integrationEnv {
+	return setupIntegrationWithOptions(t, integrationOptions{trustedProxies: trustedProxies})
+}
+
+func setupIntegrationWithOptions(t *testing.T, options integrationOptions) *integrationEnv {
 	t.Helper()
 	if itEnv != nil {
-		if integrationBudgetFailOpen == failOpen {
+		if integrationOptionsEqual(integrationOptionsValue, options) {
 			return itEnv
 		}
 		itEnv.srv.Close()
@@ -62,7 +77,7 @@ func setupIntegrationWithBudgetFailOpen(t *testing.T, failOpen bool) *integratio
 		}
 		itEnv = nil
 	}
-	integrationBudgetFailOpen = failOpen
+	integrationOptionsValue = options
 	dbURL := os.Getenv(integrationDBEnv)
 	if dbURL == "" {
 		t.Skipf("集成测试被跳过: %s not set", integrationDBEnv)
@@ -180,7 +195,8 @@ func setupIntegrationWithBudgetFailOpen(t *testing.T, failOpen bool) *integratio
 		MasterKey: cfg.MasterKey, APIKeyPepper: cfg.APIKeyPepper,
 		Governance:     gov,
 		ReloadEngine:   reloadEngine,
-		BudgetFailOpen: integrationBudgetFailOpen,
+		BudgetFailOpen: options.budgetFailOpen,
+		TrustedProxies: options.trustedProxies,
 	})
 	srv := httptest.NewServer(handler)
 	mailer.settings.PublicBaseURL = srv.URL
@@ -943,4 +959,8 @@ func TestIntegrationGovernance(t *testing.T) {
 			t.Fatalf("usage records = %d, want 0 (budget check before pending)", count)
 		}
 	})
+}
+
+func integrationOptionsEqual(left, right integrationOptions) bool {
+	return left.budgetFailOpen == right.budgetFailOpen && slices.Equal(left.trustedProxies, right.trustedProxies)
 }

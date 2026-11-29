@@ -108,3 +108,5 @@ location / {
     proxy_read_timeout 600s;
 }
 ```
+
+When Nginx directly connects to Omniflux on the same host, set `OMNIFLUX_TRUSTED_PROXIES=127.0.0.1/32` for the application container and block direct access that bypasses Nginx with a firewall. The outermost proxy must append `X-Forwarded-For`; never pass through the client-supplied chain unchanged. Without this variable, legacy behavior remains and an IP whitelist can still be bypassed with a forged header.

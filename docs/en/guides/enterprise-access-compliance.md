@@ -20,6 +20,8 @@ API Key creation and governance support:
 - `max_concurrency`: a positive, cross-replica concurrency limit. Clear it for no limit.
 - `allowed_cidrs`: one IP/CIDR per line or comma-separated. Single IPv4 and IPv6 addresses normalize to `/32` and `/128`. Leave empty to allow all source IPs.
 
+The security of `allowed_cidrs` depends on a trusted-proxy boundary. Without `OMNIFLUX_TRUSTED_PROXIES`, the source IP uses the legacy forgeable XFF behavior, so the whitelist cannot defend against untrusted direct access. To use it safely, list only the direct proxy and internal proxies in the chain, block proxy bypass with a firewall, and ensure the outermost proxy appends to the chain instead of passing it through unchanged.
+
 Concurrency leases use Redis and are released when the response finishes. If Redis is unavailable, the service falls back to in-process counters. Leases left by a crashed process expire automatically after five minutes.
 
 ## Payload capture and retention

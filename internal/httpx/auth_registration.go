@@ -40,7 +40,7 @@ func (d ServerDeps) Register(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusBadRequest, "REGISTRATION_PASSWORD_WEAK", "password-policy-unsatisfied", nil)
 		return
 	}
-	ip := clientIP(r)
+	ip := d.clientIP(r)
 	agent := r.UserAgent()
 	if !d.allowRegistration(r.Context(), ip) {
 		adminError(w, http.StatusTooManyRequests, "REGISTRATION_RATE_LIMITED", "too-many-registration-attempts", emailRetryParams())

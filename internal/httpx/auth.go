@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/inwinter04/omniflux/internal/auth"
+	"github.com/inwinter04/omniflux/internal/clientip"
 )
 
 type loginRequest struct {
@@ -50,7 +51,7 @@ func (d ServerDeps) Login(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", "enter-an-email-address-and-password", nil)
 		return
 	}
-	ip := clientIP(r)
+	ip := d.clientIP(r)
 	agent := r.UserAgent()
 	record := loginRecord{}
 	err := d.Pool.QueryRow(r.Context(), `SELECT id,organization_id,password_hash,role,status,failed_login_count,locked_until FROM users WHERE email=$1`, email).Scan(&record.UserID, &record.OrganizationID, &record.PasswordHash, &record.Role, &record.Status, &record.FailedCount, &record.LockedUntil)
@@ -204,19 +205,9 @@ func RequireSession(deps ServerDeps, next http.Handler) http.Handler {
 	})
 }
 
-func clientIP(r *http.Request) string {
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		parts := strings.Split(forwarded, ",")
-		value := strings.TrimSpace(parts[0])
-		if net.ParseIP(value) != nil {
-			return value
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+// clientIP 从共享包解析客户端 IP，管理面的限流、会话和审计使用同一来源。
+func (d ServerDeps) clientIP(r *http.Request) string {
+	return clientip.Resolve(r, d.TrustedProxies)
 }
 
 func cookieSecure(env string) bool { return env != "development" }

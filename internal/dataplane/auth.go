@@ -3,7 +3,6 @@ package dataplane
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/inwinter04/omniflux/internal/apikeys"
+	"github.com/inwinter04/omniflux/internal/clientip"
 )
 
 // apiKeyContext 是通过 API Key 认证后附到请求上下文上的调用方信息。
@@ -103,7 +103,7 @@ func (d Deps) RequireAPIKey(next http.Handler) http.Handler {
 			writeProtocolError(w, r, http.StatusForbidden, "application_disabled", "The application that owns this API key is disabled.", apiErrorOptions{Reason: "application_disabled"})
 			return
 		}
-		if len(ctxValue.AllowedCIDRs) > 0 && !apiKeyIPAllowed(clientIP(r), ctxValue.AllowedCIDRs) {
+		if len(ctxValue.AllowedCIDRs) > 0 && !apiKeyIPAllowed(clientip.Resolve(r, d.TrustedProxies), ctxValue.AllowedCIDRs) {
 			writeProtocolError(w, r, http.StatusForbidden, "ip_not_allowed", "The client IP address is not allowed for this API key.", apiErrorOptions{Reason: "ip_not_allowed"})
 			return
 		}
@@ -113,20 +113,6 @@ func (d Deps) RequireAPIKey(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), apiKeyContextKey{}, ctxValue)))
 	})
-}
-
-func clientIP(r *http.Request) string {
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		value := strings.TrimSpace(strings.Split(forwarded, ",")[0])
-		if net.ParseIP(value) != nil {
-			return value
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return host
-	}
-	return r.RemoteAddr
 }
 
 func apiKeyIPAllowed(rawIP string, allowed []string) bool {
