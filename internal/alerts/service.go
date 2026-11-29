@@ -269,21 +269,30 @@ func (s *Service) Enqueue(ctx context.Context, event Event) error {
 	if err != nil {
 		return fmt.Errorf("load alert channels: %w", err)
 	}
-	defer rows.Close()
-
-	metadata, err := json.Marshal(metadataWhitelist(event.EventType, event.Metadata))
-	if err != nil {
-		return fmt.Errorf("encode alert metadata: %w", err)
-	}
+	channels := make([]Channel, 0)
 	for rows.Next() {
 		var channel Channel
 		var ciphertextExists bool
 		if err := rows.Scan(&channel.ID, &channel.OrganizationID, &channel.Name,
 			&channel.ChannelType, &channel.Enabled, &channel.Target,
 			&ciphertextExists, &channel.CreatedAt, &channel.UpdatedAt); err != nil {
+			rows.Close()
 			return err
 		}
 		channel.HasSecret = ciphertextExists
+		channels = append(channels, channel)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	metadata, err := json.Marshal(metadataWhitelist(event.EventType, event.Metadata))
+	if err != nil {
+		return fmt.Errorf("encode alert metadata: %w", err)
+	}
+	for _, channel := range channels {
 		_, err := s.pool.Exec(ctx, `
 			INSERT INTO alert_outbox(
 				id, organization_id, channel_id, event_type, severity, dedupe_key,
@@ -296,7 +305,7 @@ func (s *Service) Enqueue(ctx context.Context, event Event) error {
 			return fmt.Errorf("enqueue alert for channel %s: %w", channel.ID, err)
 		}
 	}
-	return rows.Err()
+	return nil
 }
 
 type deliveryResult int

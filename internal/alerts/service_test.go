@@ -201,6 +201,68 @@ func TestEnqueueDeduplicatesSameEventPerChannel(t *testing.T) {
 	}
 }
 
+func TestEnqueueWithTwoConnsHandlesConcurrentCalls(t *testing.T) {
+	env := newAlertTestEnv(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	createWebhookChannel(t, env, server.URL, false)
+	rules, err := env.service.GetRules(context.Background(), env.orgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules.UpstreamLowBalanceEnabled = true
+	if _, err := env.service.UpdateRules(context.Background(), env.orgID, rules, env.userID); err != nil {
+		t.Fatal(err)
+	}
+
+	dbURL := os.Getenv(testDBEnv)
+	poolConfig, err := pgxpool.ParseConfig(dbURL)
+	if err != nil {
+		t.Fatalf("parse alert test db config: %v", err)
+	}
+	poolConfig.MaxConns = 2
+	limitedPool, err := pgxpool.NewWithConfig(context.Background(), poolConfig)
+	if err != nil {
+		t.Fatalf("connect limited alert test db: %v", err)
+	}
+	t.Cleanup(limitedPool.Close)
+	env.pool.Close()
+	env.pool = limitedPool
+	env.service = NewService(limitedPool, env.mailer, []byte(strings.Repeat("a", 32)), slog.New(slog.DiscardHandler))
+
+	event := Event{
+		OrganizationID: env.orgID, EventType: "provider.low_balance", Severity: "warning",
+		DedupeKey: "low_balance:pool-limit:2026-01-01", Title: "low", Summary: "balance is low",
+		Metadata: map[string]any{"account_id": "pool-limit"},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	const workers = 6
+	start := make(chan struct{})
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(slot int) {
+			defer wg.Done()
+			<-start
+			errs[slot] = env.service.Enqueue(ctx, event)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent enqueue with two connections: %v", err)
+		}
+	}
+	if got := outboxCount(t, env, `dedupe_key=$1`, event.DedupeKey); got != 1 {
+		t.Fatalf("outbox rows = %d, want 1", got)
+	}
+}
+
 func TestDispatchConcurrentReplicasSendsWebhookOnce(t *testing.T) {
 	env := newAlertTestEnv(t)
 	ctx := context.Background()
