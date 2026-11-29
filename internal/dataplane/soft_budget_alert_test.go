@@ -57,7 +57,7 @@ func newSoftBudgetFixture(t *testing.T) *softBudgetFixture {
 	t.Helper()
 	dbURL := os.Getenv(softBudgetDBEnv)
 	if dbURL == "" {
-		t.Skipf("%s not set; skip soft budget integration", softBudgetDBEnv)
+		t.Skipf("集成测试被跳过: %s not set", softBudgetDBEnv)
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dbURL)

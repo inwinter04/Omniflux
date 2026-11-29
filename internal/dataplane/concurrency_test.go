@@ -4,24 +4,15 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 )
 
 func TestConcurrencyLimitSharedRedisAndRelease(t *testing.T) {
-	addr := os.Getenv("OMNIFLUX_TEST_REDIS_ADDR")
-	if addr == "" {
-		addr = "localhost:6379"
-	}
-	client := redis.NewClient(&redis.Options{Addr: addr})
+	client := newRedisForTest(t)
 	defer client.Close()
-	if err := client.Ping(t.Context()).Err(); err != nil {
-		t.Skipf("Redis unavailable: %v", err)
-	}
 	keyCtx := apiKeyContext{KeyID: uuid.New(), MaxConcurrency: 1}
 	defer client.Del(context.Background(), concurrencyRedisKey(keyCtx))
 	first := newConcurrencyLimiter(client)

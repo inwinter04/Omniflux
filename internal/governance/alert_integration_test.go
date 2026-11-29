@@ -35,7 +35,7 @@ func newGovernanceEnv(t *testing.T) *governanceEnv {
 	t.Helper()
 	dbURL := os.Getenv(governanceDBEnv)
 	if dbURL == "" {
-		t.Skipf("%s not set; skip governance alert integration", governanceDBEnv)
+		t.Skipf("集成测试被跳过: %s not set", governanceDBEnv)
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dbURL)

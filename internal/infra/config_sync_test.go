@@ -19,7 +19,7 @@ func newConfigSyncPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	dbURL := os.Getenv(configSyncDBEnv)
 	if dbURL == "" {
-		t.Skipf("%s not set; skip PostgreSQL integration", configSyncDBEnv)
+		t.Skipf("集成测试被跳过: %s not set", configSyncDBEnv)
 	}
 	pool, err := pgxpool.New(context.Background(), dbURL)
 	if err != nil {

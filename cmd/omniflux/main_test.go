@@ -22,7 +22,7 @@ import (
 func TestRunWithContextStartsHTTPWithoutAlertStartupBlocking(t *testing.T) {
 	dbURL := os.Getenv("OMNIFLUX_TEST_DATABASE_URL")
 	if dbURL == "" {
-		t.Skip("OMNIFLUX_TEST_DATABASE_URL not set; skip server assembly smoke test")
+		t.Skip("集成测试被跳过: OMNIFLUX_TEST_DATABASE_URL not set")
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

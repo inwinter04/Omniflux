@@ -177,51 +177,123 @@ func TestBuildBudgetQuotaResponseSubtractsReserved(t *testing.T) {
 	}
 }
 
-func TestBudgetSettleBudgetIsIdempotent(t *testing.T) {
+type budgetIntegrationFixture struct {
+	pool           *pgxpool.Pool
+	organizationID uuid.UUID
+	projectID      uuid.UUID
+	applicationID  uuid.UUID
+	userID         uuid.UUID
+}
+
+// newBudgetIntegrationFixture 自建预算测试需要的组织、项目、应用和用户,
+// 不依赖其它测试留下的预置数据;空数据库时先迁移并执行一次 bootstrap。
+func newBudgetIntegrationFixture(t *testing.T) *budgetIntegrationFixture {
+	t.Helper()
 	dbURL := os.Getenv("OMNIFLUX_TEST_DATABASE_URL")
 	if dbURL == "" {
-		t.Skip("OMNIFLUX_TEST_DATABASE_URL not set; skip budget settlement integration")
+		t.Skip("集成测试被跳过: OMNIFLUX_TEST_DATABASE_URL not set")
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
 		t.Fatalf("connect test db: %v", err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 
-	var organizationID, projectID, applicationID, keyID uuid.UUID
-	err = pool.QueryRow(ctx, `
-		SELECT k.organization_id, k.project_id, k.application_id, k.id
-		FROM api_keys k
-		JOIN projects p ON p.id = k.project_id AND p.status = 'active'
-		JOIN applications a ON a.id = k.application_id AND a.status = 'active'
-		WHERE k.deleted_at IS NULL
-		ORDER BY k.created_at DESC LIMIT 1
-	`).Scan(&organizationID, &projectID, &applicationID, &keyID)
-	if err != nil {
-		t.Skipf("seeded API key unavailable: %v", err)
+	var hasSchema bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('public.organizations') IS NOT NULL`).Scan(&hasSchema); err != nil {
+		t.Fatalf("check budget schema: %v", err)
 	}
+	if !hasSchema {
+		mdb, err := infra.NewMigrationDB(dbURL)
+		if err != nil {
+			t.Fatalf("migration db: %v", err)
+		}
+		defer mdb.Close()
+		if err := app.Migrate(ctx, slog.New(slog.DiscardHandler), mdb); err != nil {
+			t.Fatalf("migrate: %v", err)
+		}
+	}
+
+	var userCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&userCount); err != nil {
+		t.Fatalf("count bootstrap users: %v", err)
+	}
+	if userCount == 0 {
+		cfg := config.Config{
+			Env:               "development",
+			DatabaseURL:       dbURL,
+			BootstrapEmail:    "budget-test@test.local",
+			BootstrapPassword: "budget-test-password-123",
+			MasterKey:         bytes.Repeat([]byte{0x2b}, 32),
+			APIKeyPepper:      "budget-test-pepper-0123456789abcdef",
+		}
+		if err := bootstrap.Seed(ctx, slog.New(slog.DiscardHandler), pool, cfg); err != nil {
+			t.Fatalf("bootstrap budget fixture: %v", err)
+		}
+	}
+
+	f := &budgetIntegrationFixture{}
+	err = pool.QueryRow(ctx, `
+		SELECT o.id, p.id, a.id, u.id
+		FROM organizations o
+		JOIN projects p ON p.organization_id = o.id AND p.status = 'active'
+		JOIN applications a ON a.organization_id = o.id AND a.status = 'active'
+		JOIN users u ON u.organization_id = o.id
+		ORDER BY o.created_at, p.created_at, a.created_at, u.created_at
+		LIMIT 1
+	`).Scan(&f.organizationID, &f.projectID, &f.applicationID, &f.userID)
+	if err != nil {
+		t.Fatalf("create or read budget fixture: %v", err)
+	}
+	f.pool = pool
+	return f
+}
+
+func (f *budgetIntegrationFixture) insertKey(t *testing.T) uuid.UUID {
+	t.Helper()
+	keyID := uuid.New()
+	_, err := f.pool.Exec(context.Background(), `
+		INSERT INTO api_keys(id, organization_id, project_id, application_id, created_by,
+			name, key_prefix, secret_hash, status)
+		VALUES ($1,$2,$3,$4,$5,'Budget Integration Key',$6,$7,'active')
+	`, keyID, f.organizationID, f.projectID, f.applicationID, f.userID,
+		"bit-"+keyID.String()[:8], "hash-"+keyID.String())
+	if err != nil {
+		t.Fatalf("insert api key: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = f.pool.Exec(context.Background(), `DELETE FROM api_keys WHERE id = $1`, keyID)
+	})
+	return keyID
+}
+
+func TestBudgetSettleBudgetIsIdempotent(t *testing.T) {
+	f := newBudgetIntegrationFixture(t)
+	ctx := context.Background()
+	keyID := f.insertKey(t)
+
 	windowID := uuid.New()
 	requestID := uuid.New()
-	if _, err := pool.Exec(ctx, `
+	if _, err := f.pool.Exec(ctx, `
 		INSERT INTO budget_windows(id, organization_id, scope_type, scope_id, window_start, window_end,
 			limit_amount, spent_amount, reserved_amount, currency)
 		VALUES ($1,$2,'api_key',$3, now(), now() + interval '1 hour', 10, 0, 1, 'USD')
-	`, windowID, organizationID, keyID); err != nil {
+	`, windowID, f.organizationID, keyID); err != nil {
 		t.Fatalf("insert budget window: %v", err)
 	}
-	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM budget_windows WHERE id = $1`, windowID) })
-	if _, err := pool.Exec(ctx, `
+	t.Cleanup(func() { _, _ = f.pool.Exec(context.Background(), `DELETE FROM budget_windows WHERE id = $1`, windowID) })
+	if _, err := f.pool.Exec(ctx, `
 		INSERT INTO budget_reservations(budget_window_id, request_id, estimated_amount, state)
 		VALUES ($1,$2,1,'reserved')
 	`, windowID, requestID); err != nil {
 		t.Fatalf("insert reservation: %v", err)
 	}
 
-	deps := Deps{Logger: slog.New(slog.DiscardHandler), Pool: pool}
+	deps := Deps{Logger: slog.New(slog.DiscardHandler), Pool: f.pool}
 	keyCtx := apiKeyContext{
-		OrganizationID: organizationID, ProjectID: projectID,
-		ApplicationID: applicationID, KeyID: keyID,
+		OrganizationID: f.organizationID, ProjectID: f.projectID,
+		ApplicationID: f.applicationID, KeyID: keyID,
 	}
 	deps.settleBudget(ctx, keyCtx, requestID, 0.5, "USD")
 	deps.settleBudget(ctx, keyCtx, requestID, 0.5, "USD")
@@ -229,7 +301,7 @@ func TestBudgetSettleBudgetIsIdempotent(t *testing.T) {
 	var spent, reserved string
 	var state string
 	var finalAmount string
-	err = pool.QueryRow(ctx, `
+	err := f.pool.QueryRow(ctx, `
 		SELECT w.spent_amount::text, w.reserved_amount::text, r.state, r.final_amount::text
 		FROM budget_windows w
 		JOIN budget_reservations r ON r.budget_window_id = w.id
@@ -281,73 +353,12 @@ func (h *capturedLogHandler) containsAny(needles ...string) bool {
 }
 
 func TestBudgetConcurrentOperationsAvoidDeadlock(t *testing.T) {
-	dbURL := os.Getenv("OMNIFLUX_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("OMNIFLUX_TEST_DATABASE_URL not set; skip concurrent budget integration")
-	}
+	f := newBudgetIntegrationFixture(t)
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Fatalf("connect test db: %v", err)
-	}
-	defer pool.Close()
-
-	var hasSchema bool
-	if err := pool.QueryRow(ctx,
-		`SELECT to_regclass('public.organizations') IS NOT NULL`).Scan(&hasSchema); err != nil {
-		t.Fatal(err)
-	}
-	if !hasSchema {
-		logger := slog.New(slog.DiscardHandler)
-		mdb, err := infra.NewMigrationDB(dbURL)
-		if err != nil {
-			t.Fatalf("migration db: %v", err)
-		}
-		if err := app.Migrate(ctx, logger, mdb); err != nil {
-			t.Fatalf("migrate: %v", err)
-		}
-		_ = mdb.Close()
-		cfg := config.Config{
-			Env: "development", DatabaseURL: dbURL,
-			BootstrapEmail:    "concurrent-budget@test.local",
-			BootstrapPassword: "concurrent-budget-password-123",
-			MasterKey:         bytes.Repeat([]byte{0x2b}, 32),
-			APIKeyPepper:      "concurrent-budget-pepper-0123456789abcdef",
-		}
-		if err := bootstrap.Seed(ctx, logger, pool, cfg); err != nil {
-			t.Fatalf("bootstrap: %v", err)
-		}
-	}
-
-	var organizationID, projectID, applicationID, userID uuid.UUID
-	if err := pool.QueryRow(ctx, `SELECT id FROM organizations ORDER BY created_at LIMIT 1`).Scan(&organizationID); err != nil {
-		t.Skipf("seeded organization unavailable: %v", err)
-	}
-	if err := pool.QueryRow(ctx, `SELECT id FROM projects ORDER BY created_at LIMIT 1`).Scan(&projectID); err != nil {
-		t.Skipf("seeded project unavailable: %v", err)
-	}
-	if err := pool.QueryRow(ctx, `SELECT id FROM applications ORDER BY created_at LIMIT 1`).Scan(&applicationID); err != nil {
-		t.Skipf("seeded application unavailable: %v", err)
-	}
-	if err := pool.QueryRow(ctx, `SELECT id FROM users ORDER BY created_at LIMIT 1`).Scan(&userID); err != nil {
-		t.Skipf("seeded user unavailable: %v", err)
-	}
-
-	keyID := uuid.New()
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO api_keys(id, organization_id, project_id, application_id, created_by,
-			name, key_prefix, secret_hash, status)
-		VALUES ($1,$2,$3,$4,$5,'Budget Concurrency Key',$6,$7,'active')
-	`, keyID, organizationID, projectID, applicationID, userID,
-		"btc-"+keyID.String()[:8], "hash-"+keyID.String()); err != nil {
-		t.Fatalf("insert api key: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `DELETE FROM api_keys WHERE id = $1`, keyID)
-	})
+	keyID := f.insertKey(t)
 	keyCtx := apiKeyContext{
-		OrganizationID: organizationID, ProjectID: projectID,
-		ApplicationID: applicationID, KeyID: keyID,
+		OrganizationID: f.organizationID, ProjectID: f.projectID,
+		ApplicationID: f.applicationID, KeyID: keyID,
 	}
 
 	windowCount := 4
@@ -355,18 +366,18 @@ func TestBudgetConcurrentOperationsAvoidDeadlock(t *testing.T) {
 	for i := range windowIDs {
 		start := time.Now().Add(time.Duration(i) * time.Second)
 		end := start.Add(2 * time.Hour)
-		if err := pool.QueryRow(ctx, `
+		if err := f.pool.QueryRow(ctx, `
 			INSERT INTO budget_windows(organization_id, scope_type, scope_id, window_start, window_end,
 				limit_amount, spent_amount, reserved_amount, currency)
 			VALUES ($1,'api_key',$2,$3,$4,0.01000000,0,0,'USD')
 			RETURNING id
-		`, organizationID, keyID, start, end).Scan(&windowIDs[i]); err != nil {
+		`, f.organizationID, keyID, start, end).Scan(&windowIDs[i]); err != nil {
 			t.Fatalf("insert budget window %d: %v", i, err)
 		}
 	}
 	t.Cleanup(func() {
 		for _, id := range windowIDs {
-			_, _ = pool.Exec(context.Background(), `DELETE FROM budget_windows WHERE id = $1`, id)
+			_, _ = f.pool.Exec(context.Background(), `DELETE FROM budget_windows WHERE id = $1`, id)
 		}
 	})
 
@@ -374,13 +385,13 @@ func TestBudgetConcurrentOperationsAvoidDeadlock(t *testing.T) {
 	staleIDs := make([]uuid.UUID, windowCount)
 	for i, windowID := range windowIDs {
 		staleIDs[i] = uuid.New()
-		if _, err := pool.Exec(ctx, `
+		if _, err := f.pool.Exec(ctx, `
 			INSERT INTO budget_reservations(budget_window_id, request_id, estimated_amount, state, created_at)
 			VALUES ($1,$2,0.00000200,'reserved', now() - interval '2 hours')
 		`, windowID, staleIDs[i]); err != nil {
 			t.Fatalf("insert stale reservation: %v", err)
 		}
-		if _, err := pool.Exec(ctx, `
+		if _, err := f.pool.Exec(ctx, `
 			UPDATE budget_windows SET reserved_amount = reserved_amount + 0.00000200 WHERE id = $1
 		`, windowID); err != nil {
 			t.Fatalf("seed stale reserved amount: %v", err)
@@ -388,7 +399,7 @@ func TestBudgetConcurrentOperationsAvoidDeadlock(t *testing.T) {
 	}
 
 	logger := &capturedLogHandler{}
-	deps := Deps{Logger: slog.New(logger), Pool: pool, BudgetFailOpen: false}
+	deps := Deps{Logger: slog.New(logger), Pool: f.pool, BudgetFailOpen: false}
 	groups := 8
 	requestIDs := make([]uuid.UUID, groups)
 	var wg sync.WaitGroup
@@ -404,7 +415,7 @@ func TestBudgetConcurrentOperationsAvoidDeadlock(t *testing.T) {
 			case <-reconcileStop:
 				return
 			case <-ticker.C:
-				if _, err := app.ReconcileStaleBudgetReservations(ctx, slog.New(slog.DiscardHandler), pool, time.Millisecond); err != nil {
+				if _, err := app.ReconcileStaleBudgetReservations(ctx, slog.New(slog.DiscardHandler), f.pool, time.Millisecond); err != nil {
 					select {
 					case reconcileErr <- err:
 					default:
@@ -448,7 +459,7 @@ func TestBudgetConcurrentOperationsAvoidDeadlock(t *testing.T) {
 	if err := <-reconcileErr; err != nil {
 		t.Fatalf("reconcile failed: %v", err)
 	}
-	if _, err := app.ReconcileStaleBudgetReservations(ctx, slog.New(slog.DiscardHandler), pool, time.Millisecond); err != nil {
+	if _, err := app.ReconcileStaleBudgetReservations(ctx, slog.New(slog.DiscardHandler), f.pool, time.Millisecond); err != nil {
 		t.Fatalf("final reconcile failed: %v", err)
 	}
 	for slot, err := range failures {
@@ -462,7 +473,7 @@ func TestBudgetConcurrentOperationsAvoidDeadlock(t *testing.T) {
 
 	// 全部窗口最终不保留预占;重复结算由 reservation 唯一约束兜底,不能二次扣费。
 	var reservedTotal string
-	if err := pool.QueryRow(ctx, `
+	if err := f.pool.QueryRow(ctx, `
 		SELECT COALESCE(sum(reserved_amount), 0)::text
 		FROM budget_windows WHERE id = ANY($1)
 	`, windowIDs).Scan(&reservedTotal); err != nil {
@@ -472,7 +483,7 @@ func TestBudgetConcurrentOperationsAvoidDeadlock(t *testing.T) {
 		t.Fatalf("final reserved total = %s, want zero", reservedTotal)
 	}
 	var spentBefore string
-	if err := pool.QueryRow(ctx, `
+	if err := f.pool.QueryRow(ctx, `
 		SELECT COALESCE(sum(spent_amount), 0)::text
 		FROM budget_windows WHERE id = ANY($1)
 	`, windowIDs).Scan(&spentBefore); err != nil {
@@ -482,7 +493,7 @@ func TestBudgetConcurrentOperationsAvoidDeadlock(t *testing.T) {
 		deps.settleBudget(ctx, keyCtx, requestIDs[slot], 0.000001, "USD")
 	}
 	var spentAfter string
-	if err := pool.QueryRow(ctx, `
+	if err := f.pool.QueryRow(ctx, `
 		SELECT COALESCE(sum(spent_amount), 0)::text
 		FROM budget_windows WHERE id = ANY($1)
 	`, windowIDs).Scan(&spentAfter); err != nil {

@@ -32,6 +32,8 @@ import (
 // 测试会清空并重建该库的 public schema,请勿指向有真实数据的库。
 const integrationDBEnv = "OMNIFLUX_TEST_DATABASE_URL"
 
+const fallbackRedisAddr = "localhost:6379"
+
 type integrationEnv struct {
 	mailer *fakeMailer
 	srv    *httptest.Server
@@ -63,7 +65,7 @@ func setupIntegrationWithBudgetFailOpen(t *testing.T, failOpen bool) *integratio
 	integrationBudgetFailOpen = failOpen
 	dbURL := os.Getenv(integrationDBEnv)
 	if dbURL == "" {
-		t.Skipf("%s not set; skip integration test", integrationDBEnv)
+		t.Skipf("集成测试被跳过: %s not set", integrationDBEnv)
 	}
 	ctx := context.Background()
 	logger := slog.New(slog.DiscardHandler)
@@ -160,16 +162,16 @@ func setupIntegrationWithBudgetFailOpen(t *testing.T, failOpen bool) *integratio
 	var redisClient *redis.Client
 	if addr := os.Getenv("OMNIFLUX_TEST_REDIS_ADDR"); addr != "" {
 		client := redis.NewClient(&redis.Options{Addr: addr})
-		if err := client.Ping(ctx).Err(); err == nil {
-			// schema reset 不会清 Redis；集成环境先 flush，避免限流计数跨测试污染。
-			if err := client.FlushDB(ctx).Err(); err != nil {
-				t.Fatalf("flush integration redis: %v", err)
-			}
-			redisClient = client
-			t.Cleanup(func() { _ = client.Close() })
-		} else {
+		if err := client.Ping(ctx).Err(); err != nil {
 			_ = client.Close()
+			t.Fatalf("connect OMNIFLUX_TEST_REDIS_ADDR %s: %v", addr, err)
 		}
+		// schema reset 不会清 Redis；集成环境先 flush，避免限流计数跨测试污染。
+		if err := client.FlushDB(ctx).Err(); err != nil {
+			t.Fatalf("flush integration redis: %v", err)
+		}
+		redisClient = client
+		t.Cleanup(func() { _ = client.Close() })
 	}
 
 	handler := New(ServerDeps{
@@ -204,6 +206,20 @@ func sessionClient(t *testing.T, email, password string) *http.Client {
 		t.Fatalf("login %s status = %d body = %v", email, code, body)
 	}
 	return client
+}
+
+// publicClientForIP 让注册限流用例使用独立客户端 IP，避免共享回环 IP 触发业务限流。
+type fixedIPTransport struct {
+	ip string
+}
+
+func (transport fixedIPTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	request.Header.Set("X-Forwarded-For", transport.ip)
+	return http.DefaultTransport.RoundTrip(request)
+}
+
+func publicClientForIP(ip string) *http.Client {
+	return &http.Client{Transport: fixedIPTransport{ip: ip}}
 }
 
 // doJSON 对集成服务器发起 JSON 请求并解析标准响应包。
@@ -248,7 +264,7 @@ func TestIntegrationGovernance(t *testing.T) {
 	admin := sessionClient(t, "it-admin@test.local", "it-admin-password-123456")
 
 	t.Run("public registration follows system settings", func(t *testing.T) {
-		public := &http.Client{}
+		public := publicClientForIP("192.0.2.10")
 		code, body := doJSON(t, public, http.MethodGet, "/api/v1/auth/registration-options", nil)
 		if code != http.StatusOK || body["data"].(map[string]any)["enabled"] != false {
 			t.Fatal("registration should be disabled by default")
@@ -405,7 +421,7 @@ func TestIntegrationGovernance(t *testing.T) {
 			t.Fatalf("enable verified registration status = %d", code)
 		}
 
-		public := &http.Client{}
+		public := publicClientForIP("192.0.2.20")
 		code, body = doJSON(t, public, http.MethodPost, "/api/v1/auth/register",
 			map[string]string{"email": "verified-user@test.local", "password": "verified-password-123"})
 		if code != http.StatusOK || body["data"].(map[string]any)["status"] != "verification_email_sent" {

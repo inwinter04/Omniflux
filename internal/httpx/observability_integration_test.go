@@ -195,7 +195,7 @@ func TestIntegrationTelemetryAndMetricsContract(t *testing.T) {
 
 	redisClient := env.redis
 	if redisClient == nil {
-		redisClient = redis.NewClient(&redis.Options{Addr: "localhost:6379"})
+		redisClient = redis.NewClient(&redis.Options{Addr: fallbackRedisAddr})
 		if err := redisClient.Ping(t.Context()).Err(); err != nil {
 			_ = redisClient.Close()
 			redisClient = nil
@@ -244,7 +244,7 @@ func TestIntegrationTelemetryAndMetricsContract(t *testing.T) {
 
 	t.Run("rate_limit_429_metrics", func(t *testing.T) {
 		if redisClient == nil {
-			t.Skipf("Redis is unavailable; skipping rate-limit metric contract")
+			t.Skipf("集成测试被跳过: Redis is unavailable; skipping rate-limit metric contract")
 		}
 		if _, err := env.pool.Exec(t.Context(), `UPDATE api_keys SET rate_limit_per_min = 1 WHERE name = 'telemetry-contract Key'`); err != nil {
 			t.Fatal(err)

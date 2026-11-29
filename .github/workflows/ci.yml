@@ -9,6 +9,7 @@ jobs:
   backend:
     name: Backend (unit + integration tests)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:17-alpine
@@ -34,13 +35,21 @@ jobs:
           --health-retries 10
     env:
       OMNIFLUX_TEST_DATABASE_URL: postgres://omniflux:omniflux@localhost:5432/omniflux_test?sslmode=disable
+      OMNIFLUX_TEST_REDIS_ADDR: 127.0.0.1:6379
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - name: go test -race
-        run: go test -p 1 -race -count=1 -timeout 20m ./...
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -p 1 -race -count=1 -timeout=20m -v ./... 2>&1 | tee ci-test-output.log
+          if grep -q '集成测试被跳过' ci-test-output.log; then
+            echo '::error::集成测试被跳过：CI 必需的集成子测试没有实际执行'
+            exit 1
+          fi
       - name: go vet
         run: go vet ./...
 

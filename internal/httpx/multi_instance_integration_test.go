@@ -300,11 +300,11 @@ func waitForConfigConvergence(t *testing.T, watcher *infra.EngineConfigWatcher, 
 func TestMultiInstanceReplicaConsistency(t *testing.T) {
 	dbURL := os.Getenv(integrationDBEnv)
 	if dbURL == "" {
-		t.Skipf("%s not set; skip multi-instance integration", integrationDBEnv)
+		t.Skipf("集成测试被跳过: %s not set", integrationDBEnv)
 	}
 	redisAddr := os.Getenv("OMNIFLUX_TEST_REDIS_ADDR")
 	if redisAddr == "" {
-		redisAddr = "127.0.0.1:6379"
+		redisAddr = fallbackRedisAddr
 	}
 	ctx := context.Background()
 	logger := slog.New(slog.DiscardHandler)
@@ -637,11 +637,10 @@ func TestMultiInstanceReplicaConsistency(t *testing.T) {
 	}
 }
 func TestEmbeddingsFallbackDoesNotBypassCircuit(t *testing.T) {
-	// 该用例需要真实共享 Redis 熔断；不设置时由 setupIntegration 保持原有 skip 行为。
-	t.Setenv("OMNIFLUX_TEST_REDIS_ADDR", "127.0.0.1:6379")
+	// 该用例需要真实共享 Redis 熔断；未注入地址时 setupIntegration 保持本地回退行为。
 	env := setupIntegration(t)
 	if env.redis == nil {
-		t.Skip("Redis unavailable; skip shared circuit fallback test")
+		t.Skip("集成测试被跳过: Redis unavailable; skip shared circuit fallback test")
 	}
 	var secondaryCalls atomic.Int32
 	failUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

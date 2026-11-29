@@ -3,6 +3,7 @@ package dataplane
 import (
 	"context"
 	"fmt"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +12,27 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/redis/go-redis/v9"
 )
+
+// newRedisForTest 统一读取注入地址;显式配置必须可用,未配置时保留本机回退行为。
+func newRedisForTest(t *testing.T) *redis.Client {
+	t.Helper()
+	addr := os.Getenv("OMNIFLUX_TEST_REDIS_ADDR")
+	if addr == "" {
+		addr = "localhost:6379"
+	}
+	client := redis.NewClient(&redis.Options{Addr: addr})
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), time.Second)
+	err := client.Ping(pingCtx).Err()
+	pingCancel()
+	if err != nil {
+		_ = client.Close()
+		if addr := os.Getenv("OMNIFLUX_TEST_REDIS_ADDR"); addr != "" {
+			t.Fatalf("connect OMNIFLUX_TEST_REDIS_ADDR %s: %v", addr, err)
+		}
+		t.Skipf("集成测试被跳过: Redis unavailable at %s: %v", addr, err)
+	}
+	return client
+}
 
 func breakerTestPolicy(threshold int) CircuitBreakerPolicy {
 	cfg := DefaultCircuitBreakerPolicy()
@@ -32,14 +54,7 @@ func flushBreakerKeys(t *testing.T, client *redis.Client, ids ...uuid.UUID) {
 
 func newBreakerRedis(t *testing.T) (*redis.Client, context.CancelFunc) {
 	t.Helper()
-	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"})
-	pingCtx, pingCancel := context.WithTimeout(context.Background(), time.Second)
-	err := client.Ping(pingCtx).Err()
-	pingCancel()
-	if err != nil {
-		_ = client.Close()
-		t.Skipf("Redis unavailable at 127.0.0.1:6379: %v", err)
-	}
+	client := newRedisForTest(t)
 	return client, func() { _ = client.Close() }
 }
 

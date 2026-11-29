@@ -60,7 +60,7 @@ func newAlertTestEnv(t *testing.T) *alertTestEnv {
 	t.Helper()
 	dbURL := os.Getenv(testDBEnv)
 	if dbURL == "" {
-		t.Skipf("%s not set; skip alert integration test", testDBEnv)
+		t.Skipf("集成测试被跳过: %s not set", testDBEnv)
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dbURL)
