@@ -12,6 +12,7 @@ import (
 	"github.com/maximhq/bifrost/core/schemas"
 
 	"github.com/inwinter04/omniflux/internal/asset"
+	"github.com/inwinter04/omniflux/internal/compliance"
 )
 
 const maxAgentMessageBytes = 64 * 1024
@@ -58,6 +59,7 @@ type AgentRunContext struct {
 	RenderedPrompt string
 	Input          []schemas.ChatMessage
 	CreatedSession bool
+	policy         compliance.Policy
 }
 
 func AgentChatParameters(spec asset.AgentSpec, prompt asset.PromptSpec) *schemas.ChatParameters {
@@ -90,7 +92,13 @@ func (d Deps) StartAgentRun(ctx context.Context, input AgentRunStart) (AgentRunC
 	if input.Actor.Channel != "debug" && input.Actor.Channel != "api" {
 		return result, agentInputError("agent_actor_invalid", "Invalid session actor.")
 	}
-	err := pgx.BeginFunc(ctx, d.Pool, func(tx pgx.Tx) error {
+	policy, err := compliance.LoadPolicy(ctx, d.Pool, input.OrganizationID)
+	if err != nil {
+		return result, err
+	}
+	result.policy = policy
+	storedRequest, _, _ := compliance.ApplyPolicy(input.Message, result.policy)
+	err = pgx.BeginFunc(ctx, d.Pool, func(tx pgx.Tx) error {
 		var rawSpec, rawPromptSpec json.RawMessage
 		variables := input.Variables
 		if variables == nil {
@@ -156,6 +164,7 @@ func (d Deps) StartAgentRun(ctx context.Context, input AgentRunStart) (AgentRunC
 			}
 		}
 		result.Input = append(result.Input, AgentTextMessage(schemas.ChatMessageRoleUser, input.Message))
+		storedRendered, _, _ := compliance.ApplyPolicy(result.RenderedPrompt, result.policy)
 		result.RunID = uuid.New()
 		modelServiceID, _ := uuid.Parse(spec.ModelServiceID)
 		actorType := "user"
@@ -187,11 +196,11 @@ func (d Deps) StartAgentRun(ctx context.Context, input AgentRunStart) (AgentRunC
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 		`, result.RunID, input.OrganizationID, result.SessionID, input.AssetID, result.VersionID, modelServiceID,
 			actorType, input.Actor.UserID, input.Actor.ProjectID, input.Actor.ApplicationID, input.Actor.APIKeyID,
-			input.Message, result.RenderedPrompt); err != nil {
+			storedRequest, storedRendered); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO agent_messages(id, session_id, agent_run_id, role, content) VALUES ($1,$2,$3,'user',$4)`,
-			uuid.New(), result.SessionID, result.RunID, input.Message); err != nil {
+			uuid.New(), result.SessionID, result.RunID, storedRequest); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE agent_sessions SET updated_at = now() WHERE id = $1`, result.SessionID)
@@ -261,6 +270,7 @@ func queryExistingAgentSession(ctx context.Context, tx pgx.Tx, input AgentRunSta
 
 func (d Deps) FinishAgentRun(ctx context.Context, run AgentRunContext, status string, result DebugResult, runErr error) error {
 	ctx = context.WithoutCancel(ctx)
+	result.Response, _, _ = compliance.ApplyPolicy(result.Response, run.policy)
 	if result.Currency == "" {
 		_ = d.Pool.QueryRow(ctx, `SELECT cost_currency FROM model_candidates WHERE model_service_id = $1 AND retired_at IS NULL LIMIT 1`, run.Spec.ModelServiceID).Scan(&result.Currency)
 	}

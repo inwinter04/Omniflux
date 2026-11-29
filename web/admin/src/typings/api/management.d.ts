@@ -736,6 +736,8 @@ declare namespace Api {
       application_id: string;
       /** 每分钟请求上限;null 表示沿用全局默认 */
       rate_limit_per_min: number | null;
+      max_concurrency: number | null;
+      allowed_cidrs: string[];
       status: string;
       expires_at: string | null;
       /** 启用中但已过有效期;数据面会拒绝这类 Key */
@@ -750,12 +752,78 @@ declare namespace Api {
       application_id: string;
       expires_at?: string;
       rate_limit_per_min?: number;
+      max_concurrency?: number;
+      allowed_cidrs?: string[];
     }
 
     interface UpdateApiKeyParams {
       status?: 'active' | 'disabled';
       /** 不传表示保持不变,传 null 表示清除 Key 级限流 */
       rate_limit_per_min?: number | null;
+      max_concurrency?: number | null;
+      allowed_cidrs?: string[] | null;
+    }
+
+    type OIDCRole = 'pending' | 'viewer' | 'developer' | 'project_admin' | 'org_admin';
+
+    interface OIDCProvider {
+      id: string;
+      organization_id: string;
+      name: string;
+      issuer_url: string;
+      client_id: string;
+      has_client_secret: boolean;
+      scopes: string;
+      enabled: boolean;
+      auto_provision: boolean;
+      default_role: OIDCRole;
+      role_claim: string;
+      role_mapping: Record<string, OIDCRole>;
+      created_at: string;
+      updated_at: string;
+    }
+
+    interface OIDCProviderParams {
+      name: string;
+      issuer_url: string;
+      client_id: string;
+      client_secret?: string;
+      scopes: string;
+      enabled: boolean;
+      auto_provision: boolean;
+      default_role: OIDCRole;
+      role_claim: string;
+      role_mapping: Record<string, OIDCRole>;
+    }
+
+    interface PublicOIDCProvider {
+      id: string;
+      name: string;
+      organization_id: string;
+    }
+
+    interface CompliancePolicy {
+      payload_capture_enabled: boolean;
+      pii_redaction_enabled: boolean;
+      max_payload_bytes: number;
+      retention_days: number;
+      updated_by: string | null;
+      updated_at: string;
+    }
+
+    type UpdateCompliancePolicyParams = Pick<
+      CompliancePolicy,
+      'payload_capture_enabled' | 'pii_redaction_enabled' | 'max_payload_bytes' | 'retention_days'
+    >;
+
+    interface UsagePayload {
+      request_id: string;
+      request_payload: string;
+      response_payload: string;
+      redacted: boolean;
+      truncated: boolean;
+      expires_at: string;
+      created_at: string;
     }
 
     /** 明文 key 仅在创建响应中出现一次 */

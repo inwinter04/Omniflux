@@ -24,6 +24,8 @@ import {
   fetchUpdateSystemSettings
 } from '@/service/api';
 import { $t } from '@/locales';
+import OIDCSettingsPanel from './modules/oidc-settings-panel.vue';
+import ComplianceSettingsPanel from './modules/compliance-settings-panel.vue';
 import { usePermission } from '@/hooks/common/permission';
 
 defineOptions({
@@ -67,7 +69,7 @@ const fxEditingRate = reactive<{ currency: string; rate_per_usd: number; manual_
 });
 const fxSavingRate = ref(false);
 
-const activeTab = ref<'general' | 'mail-fx' | 'alerts'>('general');
+const activeTab = ref<'general' | 'mail-fx' | 'alerts' | 'enterprise'>('general');
 const encryptionOptions = computed(() => [
   { label: $t('business.smtp-starttls'), value: 'starttls' },
   { label: $t('business.smtp-tls'), value: 'tls' },
@@ -98,7 +100,6 @@ const channelSubmitting = ref(false);
 const editingChannelID = ref<string | null>(null);
 const clearChannelSecret = ref(false);
 const channelFormInitialTarget = ref('');
-const editingChannelHasSecret = ref(false);
 const channelForm = reactive({
   name: '',
   channel_type: 'webhook' as 'email' | 'webhook',
@@ -428,7 +429,6 @@ function openCreateAlertChannel() {
   channelForm.target = '';
   channelForm.secret = '';
   channelFormInitialTarget.value = '';
-  editingChannelHasSecret.value = false;
   clearChannelSecret.value = false;
   channelModalVisible.value = true;
 }
@@ -440,7 +440,6 @@ function openEditAlertChannel(row: Api.Management.AlertChannel) {
   channelForm.enabled = row.enabled;
   channelForm.target = row.target;
   channelFormInitialTarget.value = row.target;
-  editingChannelHasSecret.value = row.has_secret;
   channelForm.secret = '';
   clearChannelSecret.value = false;
   channelModalVisible.value = true;
@@ -831,60 +830,43 @@ onMounted(loadSettings);
           </div>
           <NDataTable :columns="alertDeliveryColumns" :data="alertDeliveries" size="small" :bordered="false" :scroll-x="920" />
         </NTabPane>
+
+        <NTabPane name="enterprise" :tab="$t('business.settings-tab-enterprise')">
+          <NSpace vertical :size="16">
+            <OIDCSettingsPanel />
+            <ComplianceSettingsPanel />
+          </NSpace>
+        </NTabPane>
       </NTabs>
     </NSpin>
 
-    <NModal v-model:show="channelModalVisible" preset="card" :title="editingChannelID ? $t('business.edit-alert-channel') : $t('business.create-alert-channel')" class="w-540px max-w-[92vw]">
+    <NModal v-model:show="channelModalVisible" preset="card" :title="editingChannelID ? $t('business.edit-alert-channel') : $t('business.create-alert-channel')" class="w-560px">
       <NForm label-placement="top">
-        <div class="grid grid-cols-1 gap-x-16px sm:grid-cols-2">
-          <NFormItem :label="$t('business.name')">
-            <NInput v-model:value="channelForm.name" :placeholder="$t('business.alert-channel-name-placeholder')" />
-          </NFormItem>
-          <NFormItem :label="$t('business.type')">
-            <NSelect v-model:value="channelForm.channel_type" :options="channelTypeOptions" :disabled="Boolean(editingChannelID)" />
-          </NFormItem>
-        </div>
-        <NFormItem :label="$t('business.alert-channel-target')">
-          <div class="w-full">
-            <NInput
-              v-model:value="channelForm.target"
-              class="w-full"
-              :placeholder="channelForm.channel_type === 'email' ? $t('business.alert-channel-email-placeholder') : $t('business.alert-channel-webhook-placeholder')"
-            />
-            <NText v-if="editingChannelID" depth="3" class="mt-4px block text-12px">{{ $t('business.alert-channel-target-edit-hint') }}</NText>
-          </div>
+        <NFormItem :label="$t('business.name')">
+          <NInput v-model:value="channelForm.name" :placeholder="$t('business.alert-channel-name-placeholder')" />
         </NFormItem>
-
-        <div v-if="channelForm.channel_type === 'webhook'" class="mb-16px rounded-8px border border-#e5e7eb bg-#f8fafc p-14px dark:border-#2d2d35 dark:bg-#18181c">
-          <div class="flex items-center justify-between gap-12px">
-            <span class="text-14px font-medium">{{ $t('business.alert-channel-secret') }}</span>
-            <NTag v-if="editingChannelID && editingChannelHasSecret" size="small" round :bordered="false" type="success">
-              {{ $t('business.alert-channel-secret-configured') }}
-            </NTag>
-          </div>
+        <NFormItem :label="$t('business.type')">
+          <NSelect v-model:value="channelForm.channel_type" :options="channelTypeOptions" :disabled="Boolean(editingChannelID)" />
+        </NFormItem>
+        <NFormItem :label="$t('business.alert-channel-target')">
+          <NInput v-model:value="channelForm.target" :placeholder="$t('business.alert-channel-target-placeholder')" />
+        </NFormItem>
+        <NFormItem :label="$t('business.enable')">
+          <NSwitch v-model:value="channelForm.enabled" />
+        </NFormItem>
+        <NFormItem v-if="channelForm.channel_type === 'webhook'" :label="$t('business.alert-channel-secret')">
           <NInput
             v-model:value="channelForm.secret"
             type="password"
             show-password-on="click"
-            class="mt-10px w-full"
-            :disabled="clearChannelSecret"
             :placeholder="editingChannelID && !clearChannelSecret ? $t('business.alert-channel-secret-keep-placeholder') : $t('business.optional-password')"
           />
-          <div class="mt-10px flex items-center justify-between gap-12px">
-            <NCheckbox v-if="editingChannelID" v-model:checked="clearChannelSecret" class="shrink-0 whitespace-nowrap">
-              {{ $t('business.alert-channel-clear-secret') }}
-            </NCheckbox>
-            <NText depth="3" class="text-right text-11px">{{ $t('business.alert-channel-hmac-hint') }}</NText>
-          </div>
-        </div>
-
-        <div class="mb-4px flex items-center justify-between rounded-8px border border-#e5e7eb px-14px py-10px dark:border-#2d2d35">
-          <div>
-            <div class="text-14px">{{ $t('business.enable-channel') }}</div>
-            <NText depth="3" class="text-12px">{{ $t('business.enable-channel-description') }}</NText>
-          </div>
-          <NSwitch v-model:value="channelForm.enabled" />
-        </div>
+        </NFormItem>
+        <NFormItem v-if="channelForm.channel_type === 'webhook' && editingChannelID">
+          <NCheckbox v-model:checked="clearChannelSecret" class="shrink-0 whitespace-nowrap">
+            {{ $t('business.alert-channel-clear-secret') }}
+          </NCheckbox>
+        </NFormItem>
       </NForm>
       <template #footer>
         <NSpace justify="end">

@@ -2,6 +2,8 @@
 
 管理面使用服务端会话认证(登录后 Cookie),数据按组织隔离。接口前缀 `/api/v1`。
 
+企业 OIDC 登录与 Payload 合规策略请参阅 [企业接入与 Payload 合规指南](/guides/enterprise-access-compliance)。
+
 ## 运维
 
 | 接口 | 说明 |

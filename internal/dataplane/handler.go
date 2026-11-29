@@ -46,6 +46,7 @@ type Deps struct {
 	Streams               *StreamTracker
 
 	rateLimiter *rateLimiter
+	concurrency *concurrencyLimiter
 	breaker     *CandidateBreaker
 	affinity    *sessionAffinityStore
 }
@@ -93,6 +94,7 @@ func (d *Deps) SetCircuitOpenAlert(service *alerts.Service) {
 // SetRateLimit 配置基础限流、候选短期熔断与粘性会话共享的 Redis 客户端。
 func (d *Deps) SetRateLimit(client *redis.Client, limit int) {
 	d.rateLimiter = newRateLimiter(client, limit)
+	d.concurrency = newConcurrencyLimiter(client)
 	d.breaker = NewCandidateBreaker(client)
 	d.affinity = newSessionAffinityStore(client)
 }

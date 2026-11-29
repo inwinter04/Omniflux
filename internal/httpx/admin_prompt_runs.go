@@ -15,6 +15,7 @@ import (
 
 	"github.com/inwinter04/omniflux/internal/asset"
 	"github.com/inwinter04/omniflux/internal/auth"
+	"github.com/inwinter04/omniflux/internal/compliance"
 	"github.com/inwinter04/omniflux/internal/dataplane"
 )
 
@@ -57,11 +58,13 @@ type promptRunResponse struct {
 }
 
 type promptRunContext struct {
-	spec       asset.PromptSpec
-	versionID  uuid.UUID
-	version    int
-	rendered   string
-	serviceIDs []uuid.UUID
+	spec           asset.PromptSpec
+	versionID      uuid.UUID
+	version        int
+	rendered       string
+	storedRendered string
+	policy         compliance.Policy
+	serviceIDs     []uuid.UUID
 }
 
 func (d ServerDeps) RunPromptAsset(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +155,11 @@ func (d ServerDeps) preparePromptRun(ctx context.Context, principal auth.Princip
 	if err != nil {
 		return result, assetError(http.StatusBadRequest, "PROMPT_RENDER_INVALID", "prompt-render-invalid")
 	}
+	result.policy, err = compliance.LoadPolicy(ctx, d.Pool, principal.OrganizationID)
+	if err != nil {
+		return result, err
+	}
+	result.storedRendered, _, _ = compliance.ApplyPolicy(result.rendered, result.policy)
 	if len(modelIDs) == 0 {
 		if result.spec.ModelServiceID == "" {
 			return result, assetError(http.StatusBadRequest, "PROMPT_MODEL_REQUIRED", "select-at-least-one-model-service")
@@ -198,7 +206,7 @@ func (d ServerDeps) executePromptRun(ctx context.Context, principal auth.Princip
 		                        actor_user_id, kind, model_service_id, rendered_prompt)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
 	`, runID, groupID, principal.OrganizationID, assetID, runContext.versionID, evaluationSetID, evaluationCaseID,
-		principal.UserID, response.Kind, serviceID, runContext.rendered); err != nil {
+		principal.UserID, response.Kind, serviceID, runContext.storedRendered); err != nil {
 		response.Status = "failed"
 		response.Error = "failed-to-create-a-run-record"
 		return response
@@ -232,14 +240,15 @@ func (d ServerDeps) executePromptRun(ctx context.Context, principal auth.Princip
 		matched, score := evaluatePromptOutput(evaluation.MatchType, evaluation.Expected, response.Response)
 		response.Matched, response.Score = &matched, &score
 	}
-	if err := d.finalizePromptRun(ctx, runID, response); err != nil {
+	if err := d.finalizePromptRun(ctx, runID, response, runContext.policy); err != nil {
 		response.Status = "failed"
 		response.Error = "prompt_run_finalize_failed"
 	}
 	return response
 }
 
-func (d ServerDeps) finalizePromptRun(ctx context.Context, runID uuid.UUID, response promptRunResponse) error {
+func (d ServerDeps) finalizePromptRun(ctx context.Context, runID uuid.UUID, response promptRunResponse, policy compliance.Policy) error {
+	response.Response, _, _ = compliance.ApplyPolicy(response.Response, policy)
 	if response.CostCurrency == "" {
 		_ = d.Pool.QueryRow(context.WithoutCancel(ctx), `SELECT cost_currency FROM model_candidates WHERE model_service_id = $1 AND retired_at IS NULL LIMIT 1`, response.ModelServiceID).Scan(&response.CostCurrency)
 	}
@@ -271,7 +280,7 @@ func (d ServerDeps) streamPromptRun(w http.ResponseWriter, r *http.Request, prin
 	if _, err := d.Pool.Exec(r.Context(), `
 		INSERT INTO prompt_runs(id, group_id, organization_id, asset_id, version_id, actor_user_id, kind, model_service_id, rendered_prompt)
 		VALUES ($1,$2,$3,$4,$5,$6,'single',$7,$8)
-	`, runID, groupID, principal.OrganizationID, assetID, runContext.versionID, principal.UserID, serviceID, runContext.rendered); err != nil {
+	`, runID, groupID, principal.OrganizationID, assetID, runContext.versionID, principal.UserID, serviceID, runContext.storedRendered); err != nil {
 		adminError(w, http.StatusInternalServerError, "PROMPT_RUN_CREATE_FAILED", "failed-to-create-a-run-record", nil)
 		return
 	}
@@ -293,7 +302,7 @@ func (d ServerDeps) streamPromptRun(w http.ResponseWriter, r *http.Request, prin
 	events, err := plane.DebugCompletionStream(r.Context(), principal.OrganizationID, serviceID, runContext.rendered, runContext.spec.OutputSchema)
 	if err != nil {
 		response.Status, response.Error = "failed", err.Error()
-		d.finalizePromptRun(r.Context(), runID, response)
+		d.finalizePromptRun(r.Context(), runID, response, runContext.policy)
 		writeEvent("error", response)
 		return
 	}
@@ -302,7 +311,7 @@ func (d ServerDeps) streamPromptRun(w http.ResponseWriter, r *http.Request, prin
 		if event.Err != nil {
 			response.Status, response.Error = "failed", event.Err.Error()
 			response.Response = content.String()
-			d.finalizePromptRun(r.Context(), runID, response)
+			d.finalizePromptRun(r.Context(), runID, response, runContext.policy)
 			writeEvent("error", response)
 			return
 		}
@@ -310,7 +319,7 @@ func (d ServerDeps) streamPromptRun(w http.ResponseWriter, r *http.Request, prin
 			content.WriteString(event.Delta)
 			if !writeEvent("delta", map[string]string{"delta": event.Delta}) {
 				response.Status, response.Response = "interrupted", content.String()
-				d.finalizePromptRun(r.Context(), runID, response)
+				d.finalizePromptRun(r.Context(), runID, response, runContext.policy)
 				return
 			}
 		}
@@ -337,7 +346,7 @@ func (d ServerDeps) streamPromptRun(w http.ResponseWriter, r *http.Request, prin
 	if response.Status == "running" {
 		response.Status, response.Response = "interrupted", content.String()
 	}
-	if err := d.finalizePromptRun(r.Context(), runID, response); err != nil {
+	if err := d.finalizePromptRun(r.Context(), runID, response, runContext.policy); err != nil {
 		d.Logger.Error("finalize prompt run failed", "run_id", runID, "error", err)
 		response.Status, response.Error = "failed", "failed to persist prompt run"
 		writeEvent("error", response)

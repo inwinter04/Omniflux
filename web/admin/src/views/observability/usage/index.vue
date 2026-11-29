@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { h, onMounted, ref, reactive, computed, watch } from 'vue';
-import { NButton, NPagination, NTag } from 'naive-ui';
+import { NButton, NPagination, NSpace, NTag, useThemeVars } from 'naive-ui';
 import type { DataTableColumns, SelectGroupOption, SelectOption } from 'naive-ui';
 import type { LineSeriesOption } from 'echarts/charts';
 import { apiProtocolText, formatTime, usageStateTagType, usageStateText } from '@/utils/admin-status';
@@ -11,6 +11,7 @@ import {
   fetchModelServices,
   fetchProjects,
   exportUsageRecords,
+  fetchUsagePayload,
   fetchUsageRecords,
   fetchUsageSummary,
   fetchUsageTrend
@@ -25,7 +26,9 @@ defineOptions({
 });
 
 const { has } = usePermission();
+const themeVars = useThemeVars();
 const canExport = computed(() => has('usage:export'));
+const canViewPayload = computed(() => has('usage:read') && has('audit:read'));
 
 const summaryLoading = ref(true);
 const recordsLoading = ref(true);
@@ -102,6 +105,9 @@ const page = ref(1);
 const pageSize = 20;
 const showDetail = ref(false);
 const detail = ref<Api.Management.UsageRecord | null>(null);
+const showPayload = ref(false);
+const payloadLoading = ref(false);
+const payload = ref<Api.Management.UsagePayload | null>(null);
 const filterRange = ref<[number, number] | null>(null);
 const filters = reactive<{
   project_id: string | null;
@@ -361,21 +367,59 @@ const recordColumns = computed<DataTableColumns<Api.Management.UsageRecord>>(() 
   {
     title: $t('business.actions'),
     key: 'actions',
-    width: 95,
+    width: canViewPayload.value ? 160 : 95,
     // 操作列固定在右侧:列多于一屏宽度时,行内操作不用横向滚动也能点到。
     fixed: 'right',
-    render: row =>
-      h(
-        NButton,
-        { size: 'small', quaternary: true, type: 'primary', onClick: () => openDetail(row) },
-        { default: () => $t('business.details') }
-      )
+    render: row => {
+      const buttons = [
+        h(
+          NButton,
+          { size: 'small', quaternary: true, type: 'primary', onClick: () => openDetail(row) },
+          { default: () => $t('business.details') }
+        )
+      ];
+      if (canViewPayload.value) {
+        buttons.push(
+          h(
+            NButton,
+            { size: 'small', quaternary: true, type: 'primary', onClick: () => openPayload(row) },
+            { default: () => $t('business.payload-action') }
+          )
+        );
+      }
+      return h(NSpace, { size: 2, wrap: false }, { default: () => buttons });
+    }
   }
 ]);
 
 function openDetail(row: Api.Management.UsageRecord) {
   detail.value = row;
   showDetail.value = true;
+}
+
+async function openPayload(row: Api.Management.UsageRecord) {
+  payload.value = null;
+  showPayload.value = true;
+  payloadLoading.value = true;
+  try {
+    const { data, error } = await fetchUsagePayload(row.request_id);
+    if (!error && data) payload.value = data;
+  } finally {
+    payloadLoading.value = false;
+  }
+}
+
+function formattedPayload(value: string) {
+  try {
+    return JSON.stringify(JSON.parse(value), null, 2);
+  } catch {
+    return value;
+  }
+}
+
+async function copyPayload(value: string) {
+  await navigator.clipboard.writeText(value);
+  window.$message?.success($t('business.copied-to-clipboard'));
 }
 
 const successRate = ref('-');
@@ -904,7 +948,59 @@ onMounted(() => {
         <NDescriptionsItem :label="$t('business.errorMessage')">{{ detail.error_message ?? '-' }}</NDescriptionsItem>
       </NDescriptions>
     </NModal>
+
+    <NDrawer v-model:show="showPayload" width="680px" placement="right">
+      <NDrawerContent :title="$t('business.usage-payload-title')" closable>
+        <NSpin :show="payloadLoading">
+          <template v-if="payload">
+            <div class="mb-18px flex flex-col gap-12px">
+              <NText depth="2" class="break-all text-12px">{{ $t('business.requestId') }}: {{ payload.request_id }}</NText>
+              <NSpace align="center" :size="8">
+                <NTag size="small" :type="payload.redacted ? 'success' : 'default'" :bordered="false">
+                  {{ payload.redacted ? $t('business.payload-redacted') : $t('business.payload-not-redacted') }}
+                </NTag>
+                <NTag v-if="payload.truncated" size="small" type="warning" :bordered="false">{{ $t('business.payload-truncated') }}</NTag>
+              </NSpace>
+              <NText depth="3" class="text-12px">{{ $t('business.expires-at') }}: {{ formatTime(payload.expires_at) }}</NText>
+            </div>
+            <section v-for="section in [
+              { title: $t('business.request-payload'), value: payload.request_payload },
+              { title: $t('business.response-payload'), value: payload.response_payload }
+            ]" :key="section.title" class="mb-20px">
+              <div class="mb-8px flex items-center justify-between">
+                <NText strong>{{ section.title }}</NText>
+                <NButton size="tiny" quaternary @click="copyPayload(section.value)">{{ $t('business.copy') }}</NButton>
+              </div>
+              <pre class="payload-viewer">{{ formattedPayload(section.value) }}</pre>
+            </section>
+          </template>
+          <NEmpty
+            v-else-if="!payloadLoading"
+            class="mt-80px"
+            :description="$t('business.payload-not-captured-or-expired')"
+          />
+        </NSpin>
+      </NDrawerContent>
+    </NDrawer>
   </div>
 </template>
 
-<style scoped></style>
+<style scoped>
+.payload-viewer {
+  min-height: 160px;
+  max-height: 42vh;
+  margin: 0;
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid v-bind('themeVars.borderColor');
+  border-radius: 8px;
+  background: v-bind('themeVars.codeColor');
+  color: v-bind('themeVars.textColorBase');
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  tab-size: 2;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+</style>

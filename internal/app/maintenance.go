@@ -61,6 +61,7 @@ func runOnce(ctx context.Context, logger *slog.Logger, pool *pgxpool.Pool, known
 			logger.Warn("reconcile stale budget reservations failed", "error", err)
 		}
 		pruneHealthHistory(leaseCtx, logger, pool)
+		PruneExpiredComplianceData(leaseCtx, logger, pool)
 		return nil
 	})
 	if err != nil {
@@ -178,6 +179,32 @@ func ReconcileStaleBudgetReservations(ctx context.Context, logger *slog.Logger, 
 		logger.Info("reconciled stale budget reservations", "count", count)
 	}
 	return count, nil
+}
+
+func PruneExpiredComplianceData(ctx context.Context, logger *slog.Logger, pool *pgxpool.Pool) {
+	queries := []struct {
+		name string
+		sql  string
+	}{
+		{"usage_payloads", `DELETE FROM usage_payloads WHERE expires_at < now()`},
+		{"prompt_runs", `DELETE FROM prompt_runs p USING organizations o
+			LEFT JOIN compliance_policies c ON c.organization_id = o.id
+			WHERE p.organization_id = o.id AND p.created_at < now() - COALESCE(c.retention_days, 30) * interval '1 day'`},
+		{"agent_runs", `DELETE FROM agent_runs a USING organizations o
+			LEFT JOIN compliance_policies c ON c.organization_id = o.id
+			WHERE a.organization_id = o.id AND a.created_at < now() - COALESCE(c.retention_days, 30) * interval '1 day'`},
+		{"oidc_auth_states", `DELETE FROM oidc_auth_states WHERE expires_at < now()`},
+	}
+	for _, query := range queries {
+		tag, err := pool.Exec(ctx, query.sql)
+		if err != nil {
+			logger.Warn("prune compliance data failed", "table", query.name, "error", err)
+			continue
+		}
+		if tag.RowsAffected() > 0 {
+			logger.Info("pruned compliance data", "table", query.name, "count", tag.RowsAffected())
+		}
+	}
 }
 
 func pruneHealthHistory(ctx context.Context, logger *slog.Logger, pool *pgxpool.Pool) {

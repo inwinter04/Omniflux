@@ -26,7 +26,8 @@ function sidebar(prefix: string, t: Record<string, string>): DefaultTheme.Sideba
       items: [
         { text: t.providerCatalog, link: `${prefix}/guides/provider-catalog` },
         { text: t.promptTemplates, link: `${prefix}/guides/prompt-templates` },
-        { text: t.agents, link: `${prefix}/guides/agents` }
+        { text: t.agents, link: `${prefix}/guides/agents` },
+        { text: t.enterpriseAccess, link: `${prefix}/guides/enterprise-access-compliance` }
       ]
     },
     {
@@ -80,6 +81,7 @@ const zh = {
   providerCatalog: 'Provider 目录与余额查询',
   promptTemplates: '提示词模板 (PromptTemplate)',
   agents: '智能体运行时 (Agent)',
+  enterpriseAccess: '企业接入与 Payload 合规',
   deployment: '部署运维',
   requirements: '环境要求与架构规划',
   configuration: '环境变量配置指南',
@@ -107,6 +109,7 @@ const en = {
   providerCatalog: 'Provider Catalog & Balance',
   promptTemplates: 'Prompt Templates',
   agents: 'Agent Runtime',
+  enterpriseAccess: 'Enterprise Access & Payload Compliance',
   deployment: 'Deployment',
   requirements: 'Requirements & Architecture',
   configuration: 'Environment Configuration',

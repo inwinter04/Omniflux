@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +24,8 @@ type apiKeyResponse struct {
 	ProjectID       string     `json:"project_id"`
 	ApplicationID   string     `json:"application_id"`
 	RateLimitPerMin *int       `json:"rate_limit_per_min"`
+	MaxConcurrency  *int       `json:"max_concurrency"`
+	AllowedCIDRs    []string   `json:"allowed_cidrs"`
 	Status          string     `json:"status"`
 	ExpiresAt       *time.Time `json:"expires_at"`
 	// Expired 表示启用中但已过有效期;数据面会拒绝这类 Key,管理台不能继续显示为“有效”。
@@ -36,6 +40,8 @@ type createAPIKeyRequest struct {
 	ApplicationID   string     `json:"application_id"`
 	ExpiresAt       *time.Time `json:"expires_at"`
 	RateLimitPerMin *int       `json:"rate_limit_per_min"`
+	MaxConcurrency  *int       `json:"max_concurrency"`
+	AllowedCIDRs    []string   `json:"allowed_cidrs"`
 }
 
 type projectResponse struct {
@@ -120,7 +126,7 @@ func (d ServerDeps) APIKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := d.Pool.Query(r.Context(), `
-		SELECT id, name, key_prefix, project_id, application_id, rate_limit_per_min, status, expires_at, last_used_at, created_at
+		SELECT id, name, key_prefix, project_id, application_id, rate_limit_per_min, max_concurrency, allowed_cidrs, status, expires_at, last_used_at, created_at
 		FROM api_keys WHERE organization_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC
 	`, principal.OrganizationID)
 	if err != nil {
@@ -133,7 +139,7 @@ func (d ServerDeps) APIKeys(w http.ResponseWriter, r *http.Request) {
 		var item apiKeyResponse
 		var id, projectID, applicationID uuid.UUID
 		if err := rows.Scan(&id, &item.Name, &item.KeyPrefix, &projectID, &applicationID,
-			&item.RateLimitPerMin, &item.Status, &item.ExpiresAt, &item.LastUsedAt, &item.CreatedAt); err != nil {
+			&item.RateLimitPerMin, &item.MaxConcurrency, &item.AllowedCIDRs, &item.Status, &item.ExpiresAt, &item.LastUsedAt, &item.CreatedAt); err != nil {
 			adminError(w, http.StatusInternalServerError, "APIKEY_LIST_FAILED", "failed-to-query-api-keys", nil)
 			return
 		}
@@ -187,10 +193,19 @@ func (d ServerDeps) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.ExpiresAt != nil && !body.ExpiresAt.After(time.Now()) {
 		adminError(w, http.StatusBadRequest, "APIKEY_EXPIRES_INVALID", "expiration-time-must-be-later-than", nil)
-		if body.RateLimitPerMin != nil && *body.RateLimitPerMin <= 0 {
-			adminError(w, http.StatusBadRequest, "APIKEY_RATE_LIMIT_INVALID", "rate-limit-per-min-must-be", nil)
-			return
-		}
+		return
+	}
+	if body.RateLimitPerMin != nil && *body.RateLimitPerMin <= 0 {
+		adminError(w, http.StatusBadRequest, "APIKEY_RATE_LIMIT_INVALID", "rate-limit-per-min-must-be", nil)
+		return
+	}
+	if body.MaxConcurrency != nil && *body.MaxConcurrency < 1 {
+		adminError(w, http.StatusBadRequest, "APIKEY_CONCURRENCY_INVALID", "max-concurrency-must-be-a-positive-integer", nil)
+		return
+	}
+	allowedCIDRs, err := normalizeAllowedCIDRs(body.AllowedCIDRs)
+	if err != nil {
+		adminError(w, http.StatusBadRequest, "APIKEY_CIDR_INVALID", "allowed-cidrs-contain-an-invalid-address", nil)
 		return
 	}
 	generated, err := apikeys.Generate()
@@ -202,16 +217,17 @@ func (d ServerDeps) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	keyID := uuid.New()
 	err = pgx.BeginFunc(r.Context(), d.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(r.Context(), `
-			INSERT INTO api_keys(id, organization_id, project_id, application_id, created_by, name, key_prefix, secret_hash, expires_at, rate_limit_per_min)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+			INSERT INTO api_keys(id, organization_id, project_id, application_id, created_by, name, key_prefix, secret_hash, expires_at, rate_limit_per_min, max_concurrency, allowed_cidrs)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 		`, keyID, principal.OrganizationID, projectID, applicationID, principal.UserID,
-			body.Name, generated.Prefix, secretHash, body.ExpiresAt, body.RateLimitPerMin); err != nil {
+			body.Name, generated.Prefix, secretHash, body.ExpiresAt, body.RateLimitPerMin, body.MaxConcurrency, allowedCIDRs); err != nil {
 			return err
 		}
 		return writeAuditEvent(r.Context(), tx, principal.OrganizationID, principal.UserID,
 			"api_key.created", "api_key", keyID.String(), nil, map[string]any{
 				"name": body.Name, "project_id": projectID.String(), "application_id": applicationID.String(),
 				"expires_at": body.ExpiresAt, "rate_limit_per_min": body.RateLimitPerMin,
+				"max_concurrency": body.MaxConcurrency, "allowed_cidrs": allowedCIDRs,
 			})
 	})
 	if err != nil {
@@ -227,8 +243,9 @@ func (d ServerDeps) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 type updateAPIKeyRequest struct {
 	Status *string `json:"status"`
 
-	// RateLimitPerMin 用 RawMessage 接收,才能区分“未传(保持不变)”与“传 null(清除限流)”。
 	RateLimitPerMin json.RawMessage `json:"rate_limit_per_min"`
+	MaxConcurrency  json.RawMessage `json:"max_concurrency"`
+	AllowedCIDRs    json.RawMessage `json:"allowed_cidrs"`
 }
 
 // UpdateAPIKeyStatus 更新 API Key 的状态与限流阈值;禁用立即停止认证通过。
@@ -257,7 +274,32 @@ func (d ServerDeps) UpdateAPIKeyStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		requestedRateLimit = &parsed
 	}
-	if body.Status == nil && !rateLimitProvided {
+	concurrencyProvided := len(body.MaxConcurrency) > 0
+	var requestedConcurrency *int
+	if concurrencyProvided && string(body.MaxConcurrency) != "null" {
+		var parsed int
+		if err := json.Unmarshal(body.MaxConcurrency, &parsed); err != nil || parsed < 1 {
+			adminError(w, http.StatusBadRequest, "APIKEY_CONCURRENCY_INVALID", "max-concurrency-must-be-a-positive-integer", nil)
+			return
+		}
+		requestedConcurrency = &parsed
+	}
+	cidrsProvided := len(body.AllowedCIDRs) > 0
+	var requestedCIDRs []string
+	if cidrsProvided && string(body.AllowedCIDRs) != "null" {
+		var values []string
+		if err := json.Unmarshal(body.AllowedCIDRs, &values); err != nil {
+			adminError(w, http.StatusBadRequest, "APIKEY_CIDR_INVALID", "allowed-cidrs-contain-an-invalid-address", nil)
+			return
+		}
+		var normalizeErr error
+		requestedCIDRs, normalizeErr = normalizeAllowedCIDRs(values)
+		if normalizeErr != nil {
+			adminError(w, http.StatusBadRequest, "APIKEY_CIDR_INVALID", "allowed-cidrs-contain-an-invalid-address", nil)
+			return
+		}
+	}
+	if body.Status == nil && !rateLimitProvided && !concurrencyProvided && !cidrsProvided {
 		adminError(w, http.StatusBadRequest, "APIKEY_NOTHING_TO_UPDATE", "provide-at-least-status-or-rate", nil)
 		return
 	}
@@ -269,11 +311,12 @@ func (d ServerDeps) UpdateAPIKeyStatus(w http.ResponseWriter, r *http.Request) {
 	var newStatus string
 	err = pgx.BeginFunc(r.Context(), d.Pool, func(tx pgx.Tx) error {
 		var currentStatus string
-		var currentRateLimit *int
+		var currentRateLimit, currentConcurrency *int
+		var currentCIDRs []string
 		err := tx.QueryRow(r.Context(), `
-			SELECT status, rate_limit_per_min FROM api_keys
+			SELECT status, rate_limit_per_min, max_concurrency, allowed_cidrs FROM api_keys
 			WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL FOR UPDATE
-		`, keyID, principal.OrganizationID).Scan(&currentStatus, &currentRateLimit)
+		`, keyID, principal.OrganizationID).Scan(&currentStatus, &currentRateLimit, &currentConcurrency, &currentCIDRs)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return pgx.ErrNoRows
 		}
@@ -288,13 +331,25 @@ func (d ServerDeps) UpdateAPIKeyStatus(w http.ResponseWriter, r *http.Request) {
 		if rateLimitProvided {
 			newRateLimit = requestedRateLimit
 		}
-		if newStatus == currentStatus && optionalIntEqual(newRateLimit, currentRateLimit) {
+		newConcurrency := currentConcurrency
+		if concurrencyProvided {
+			newConcurrency = requestedConcurrency
+		}
+		newCIDRs := currentCIDRs
+		if cidrsProvided {
+			newCIDRs = requestedCIDRs
+		}
+		if newCIDRs == nil {
+			newCIDRs = []string{}
+		}
+		if newStatus == currentStatus && optionalIntEqual(newRateLimit, currentRateLimit) &&
+			optionalIntEqual(newConcurrency, currentConcurrency) && slices.Equal(newCIDRs, currentCIDRs) {
 			return errAPIKeyNoChange
 		}
 		tag, execErr := tx.Exec(r.Context(), `
-			UPDATE api_keys SET status = $3, rate_limit_per_min = $4, updated_at = now()
+			UPDATE api_keys SET status = $3, rate_limit_per_min = $4, max_concurrency = $5, allowed_cidrs = $6, updated_at = now()
 			WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
-		`, keyID, principal.OrganizationID, newStatus, nullableIntPtr(newRateLimit))
+		`, keyID, principal.OrganizationID, newStatus, nullableIntPtr(newRateLimit), nullableIntPtr(newConcurrency), newCIDRs)
 		if execErr != nil {
 			return execErr
 		}
@@ -303,8 +358,8 @@ func (d ServerDeps) UpdateAPIKeyStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		return writeAuditEvent(r.Context(), tx, principal.OrganizationID, principal.UserID,
 			"api_key.updated", "api_key", keyID.String(),
-			map[string]any{"status": currentStatus, "rate_limit_per_min": currentRateLimit},
-			map[string]any{"status": newStatus, "rate_limit_per_min": newRateLimit})
+			map[string]any{"status": currentStatus, "rate_limit_per_min": currentRateLimit, "max_concurrency": currentConcurrency, "allowed_cidrs": currentCIDRs},
+			map[string]any{"status": newStatus, "rate_limit_per_min": newRateLimit, "max_concurrency": newConcurrency, "allowed_cidrs": newCIDRs})
 	})
 	if errors.Is(err, errAPIKeyNoChange) {
 		adminOK(w, map[string]string{"status": newStatus})
@@ -354,6 +409,31 @@ func (d ServerDeps) DeleteAPIKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	adminOK(w, nil)
+}
+
+func normalizeAllowedCIDRs(values []string) ([]string, error) {
+	result := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return nil, errors.New("empty CIDR")
+		}
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil {
+			address, addressErr := netip.ParseAddr(value)
+			if addressErr != nil {
+				return nil, addressErr
+			}
+			prefix = netip.PrefixFrom(address, address.BitLen())
+		}
+		prefix = prefix.Masked()
+		if !seen[prefix.String()] {
+			seen[prefix.String()] = true
+			result = append(result, prefix.String())
+		}
+	}
+	return result, nil
 }
 
 var errAPIKeyNoChange = errors.New("api key no change")

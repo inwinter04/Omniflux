@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import { $t } from '@/locales';
-import { fetchRegistrationOptions } from '@/service/api';
+import { fetchPublicOIDCProviders, fetchRegistrationOptions } from '@/service/api';
 import { useAuthStore } from '@/store/modules/auth';
 import { useNaiveForm } from '@/hooks/common/form';
 
@@ -14,6 +14,7 @@ defineOptions({
 const router = useRouter();
 const authStore = useAuthStore();
 const registrationEnabled = ref(false);
+const oidcProviders = ref<Api.Management.PublicOIDCProvider[]>([]);
 const message = useMessage();
 const { formRef, validate } = useNaiveForm();
 
@@ -28,9 +29,14 @@ const model: FormModel = reactive({
 });
 
 onMounted(async () => {
-  const { data, error } = await fetchRegistrationOptions();
-  registrationEnabled.value = !error && data.enabled;
+  const [registration, providers] = await Promise.all([fetchRegistrationOptions(), fetchPublicOIDCProviders()]);
+  registrationEnabled.value = !registration.error && registration.data.enabled;
+  oidcProviders.value = providers.error || !providers.data ? [] : providers.data;
 });
+
+function startOIDC(id: string) {
+  window.location.assign(`/api/v1/auth/oidc/${encodeURIComponent(id)}/login`);
+}
 
 const rules = computed<Record<keyof FormModel, App.Global.FormRule[]>>(() => {
   return {
@@ -82,6 +88,21 @@ async function handleSubmit() {
     <NButton type="primary" size="large" round block :loading="authStore.loginLoading" @click="handleSubmit">
       {{ $t('business.log-in') }}
     </NButton>
+    <div v-if="oidcProviders.length" class="mt-20px">
+      <NDivider class="sso-divider">{{ $t('business.or-use-enterprise-sso') }}</NDivider>
+      <div class="flex flex-col gap-10px">
+        <NButton
+          v-for="provider in oidcProviders"
+          :key="provider.id"
+          secondary
+          size="large"
+          block
+          @click="startOIDC(provider.id)"
+        >
+          {{ $t('business.sign-in-with-provider', { name: provider.name }) }}
+        </NButton>
+      </div>
+    </div>
     <div v-if="registrationEnabled" class="mt-16px flex-center gap-6px text-14px text-#6b7280">
       <span>{{ $t('business.no-account-yet') }}</span>
       <NButton text type="primary" @click="router.push({ name: 'register' })">
@@ -91,4 +112,9 @@ async function handleSubmit() {
   </NForm>
 </template>
 
-<style scoped></style>
+<style scoped>
+.sso-divider {
+  --n-text-color: #8a94a6;
+  font-size: 12px;
+}
+</style>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, h, onMounted, reactive, ref } from 'vue';
 import { useRoute } from 'vue-router';
-import { NButton, NDropdown, NSpace, NTag } from 'naive-ui';
+import { NButton, NDropdown, NSpace, NTag, NTooltip } from 'naive-ui';
 import type { DataTableColumns, DropdownOption, FormInst, FormRules } from 'naive-ui';
 import { formatTime, statusTagType, statusText } from '@/utils/admin-status';
 import {
@@ -37,7 +37,9 @@ const formModel = reactive({
   project_id: null as string | null,
   application_id: null as string | null,
   expires_at: null as number | null,
-  rate_limit_per_min: null as number | null
+  rate_limit_per_min: null as number | null,
+  max_concurrency: null as number | null,
+  allowed_cidrs: ''
 });
 
 const showRateLimit = ref(false);
@@ -46,10 +48,21 @@ const rateLimitFormRef = ref<FormInst | null>(null);
 const rateLimitModel = reactive({
   id: '',
   name: '',
-  rate_limit_per_min: null as number | null
+  rate_limit_per_min: null as number | null,
+  max_concurrency: null as number | null,
+  allowed_cidrs: ''
 });
 
+const cidrRules = computed<FormRules>(() => ({
+  allowed_cidrs: {
+    validator: (_rule, value: string) => parseCIDRInput(value).every(isValidCIDRInput),
+    message: $t('business.cidr-input-invalid'),
+    trigger: 'blur'
+  }
+}));
+
 const formRules = computed<FormRules>(() => ({
+  ...cidrRules.value,
   name: {
     required: true,
     message: $t('business.enter-an-api-key-name'),
@@ -233,6 +246,34 @@ const columns = computed<DataTableColumns<Api.Management.ApiKey>>(() => [
     width: 135,
     render: row => (row.rate_limit_per_min != null ? String(row.rate_limit_per_min) : '-')
   },
+  {
+    title: $t('business.max-concurrency'),
+    key: 'max_concurrency',
+    width: 120,
+    render: row =>
+      h(
+        NTag,
+        { size: 'small', bordered: false, type: row.max_concurrency ? 'info' : 'default' },
+        { default: () => (row.max_concurrency ? String(row.max_concurrency) : $t('business.unrestricted')) }
+      )
+  },
+  {
+    title: $t('business.ip-allowlist'),
+    key: 'allowed_cidrs',
+    width: 130,
+    render: row => {
+      if (!row.allowed_cidrs?.length) return $t('business.unrestricted');
+      return h(
+        NTooltip,
+        { trigger: 'hover' },
+        {
+          trigger: () =>
+            h(NTag, { size: 'small', bordered: false, type: 'success' }, { default: () => $t('business.cidr-rules', { count: row.allowed_cidrs.length }) }),
+          default: () => h('div', { class: 'max-w-360px whitespace-pre-wrap break-all' }, row.allowed_cidrs.join('\n'))
+        }
+      );
+    }
+  },
   { title: $t('business.prefix'), key: 'key_prefix', ellipsis: { tooltip: true }, width: 120 },
   {
     title: $t('business.created-at'),
@@ -317,6 +358,8 @@ function openCreate() {
   formModel.application_id = null;
   formModel.expires_at = null;
   formModel.rate_limit_per_min = null;
+  formModel.max_concurrency = null;
+  formModel.allowed_cidrs = '';
   showCreate.value = true;
 }
 
@@ -324,7 +367,57 @@ function openRateLimit(row: Api.Management.ApiKey) {
   rateLimitModel.id = row.id;
   rateLimitModel.name = row.name;
   rateLimitModel.rate_limit_per_min = row.rate_limit_per_min;
+  rateLimitModel.max_concurrency = row.max_concurrency;
+  rateLimitModel.allowed_cidrs = row.allowed_cidrs?.join('\n') ?? '';
   showRateLimit.value = true;
+}
+
+function parseCIDRInput(value: string) {
+  return value
+    .split(/[\n,]/)
+    .map(item => item.trim())
+    .filter(Boolean);
+}
+
+function isIPv4Address(value: string) {
+  const parts = value.split('.');
+  return (
+    parts.length === 4 &&
+    parts.every(part => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)
+  );
+}
+
+function isIPv6Address(value: string) {
+  if (!value.includes(':') || !/^[0-9A-Fa-f:.]+$/.test(value)) return false;
+  const compressed = value.split('::');
+  if (compressed.length > 2) return false;
+  const groups = compressed.flatMap((part, index) => {
+    if (!part) return [];
+    const values = part.split(':');
+    return compressed.length === 2 || (index === 0 && !value.startsWith(':')) ? values : [];
+  });
+  if (compressed.length === 1 && (value.startsWith(':') || value.endsWith(':'))) return false;
+  if (groups.some(group => !group)) return false;
+
+  let ipv4Groups = 0;
+  if (value.includes('.')) {
+    const address = value.slice(value.lastIndexOf(':') + 1);
+    if (!isIPv4Address(address) || groups[groups.length - 1] !== address) return false;
+    groups.pop();
+    ipv4Groups = 2;
+  }
+  if (!groups.every(group => /^[0-9A-Fa-f]{1,4}$/.test(group))) return false;
+  const groupCount = groups.length + ipv4Groups;
+  return compressed.length === 2 ? groupCount < 8 : groupCount === 8;
+}
+
+function isValidCIDRInput(value: string) {
+  const parts = value.split('/');
+  if (parts.length > 2) return false;
+  const bitLength = isIPv4Address(parts[0]) ? 32 : isIPv6Address(parts[0]) ? 128 : 0;
+  if (bitLength === 0) return false;
+  if (parts.length === 1) return true;
+  return /^(0|[1-9]\d*)$/.test(parts[1]) && Number(parts[1]) <= bitLength;
 }
 
 async function handleSaveRateLimit() {
@@ -332,7 +425,9 @@ async function handleSaveRateLimit() {
   submittingRateLimit.value = true;
   try {
     const { error } = await fetchUpdateApiKey(rateLimitModel.id, {
-      rate_limit_per_min: rateLimitModel.rate_limit_per_min ?? null
+      rate_limit_per_min: rateLimitModel.rate_limit_per_min ?? null,
+      max_concurrency: rateLimitModel.max_concurrency ?? null,
+      allowed_cidrs: parseCIDRInput(rateLimitModel.allowed_cidrs)
     });
     if (!error) {
       window.$message?.success($t('business.rate-limit-threshold-updated'));
@@ -360,7 +455,9 @@ async function handleCreate() {
       project_id: formModel.project_id!,
       application_id: formModel.application_id!,
       expires_at: formModel.expires_at ? new Date(formModel.expires_at).toISOString() : undefined,
-      rate_limit_per_min: formModel.rate_limit_per_min ?? undefined
+      rate_limit_per_min: formModel.rate_limit_per_min ?? undefined,
+      max_concurrency: formModel.max_concurrency ?? undefined,
+      allowed_cidrs: parseCIDRInput(formModel.allowed_cidrs)
     });
     if (!error && data) {
       createdKey.value = data.key;
@@ -424,10 +521,10 @@ onMounted(async () => {
           </NButton>
         </NSpace>
       </template>
-      <NDataTable :columns="columns" :data="list" :loading="loading" :bordered="false" :scroll-x="1200" />
+      <NDataTable :columns="columns" :data="list" :loading="loading" :bordered="false" :scroll-x="1580" />
     </NCard>
 
-    <NModal v-model:show="showCreate" preset="card" :title="$t('business.create-api-key')" class="w-520px">
+    <NModal v-model:show="showCreate" preset="card" :title="$t('business.create-api-key')" class="w-560px max-w-[calc(100vw-32px)]">
       <NForm ref="formRef" :model="formModel" :rules="formRules" label-placement="top">
         <NFormItem :label="$t('business.name')" path="name">
           <NInput v-model:value="formModel.name" :placeholder="$t('business.for-example-order-service')" />
@@ -466,6 +563,23 @@ onMounted(async () => {
             :placeholder="$t('business.optional-leave-blank-to-use')"
           />
         </NFormItem>
+        <NFormItem :label="$t('business.max-concurrency')" path="max_concurrency">
+          <NInputNumber
+            v-model:value="formModel.max_concurrency"
+            :min="1"
+            clearable
+            class="w-full"
+            :placeholder="$t('business.unrestricted')"
+          />
+        </NFormItem>
+        <NFormItem :label="$t('business.allowed-cidrs')" path="allowed_cidrs">
+          <NInput
+            v-model:value="formModel.allowed_cidrs"
+            type="textarea"
+            :autosize="{ minRows: 2, maxRows: 4 }"
+            :placeholder="$t('business.cidr-input-example')"
+          />
+        </NFormItem>
       </NForm>
       <template #footer>
         <NSpace justify="end">
@@ -500,8 +614,8 @@ onMounted(async () => {
       :key-name="quickConnectKeyName"
       @update:show="handleQuickConnectShowChange"
     />
-    <NModal v-model:show="showRateLimit" preset="card" :title="$t('business.adjust-rate-limit')" class="w-440px">
-      <NForm ref="rateLimitFormRef" :model="rateLimitModel" label-placement="top">
+    <NModal v-model:show="showRateLimit" preset="card" :title="$t('business.key-governance')" class="w-480px max-w-[calc(100vw-32px)]">
+      <NForm ref="rateLimitFormRef" :model="rateLimitModel" :rules="cidrRules" label-placement="top">
         <NFormItem :label="$t('business.name')">
           <NInput :value="rateLimitModel.name" disabled />
         </NFormItem>
@@ -512,6 +626,23 @@ onMounted(async () => {
             clearable
             class="w-full"
             :placeholder="$t('business.leave-blank-to-use-the')"
+          />
+        </NFormItem>
+        <NFormItem :label="$t('business.max-concurrency')" path="max_concurrency">
+          <NInputNumber
+            v-model:value="rateLimitModel.max_concurrency"
+            :min="1"
+            clearable
+            class="w-full"
+            :placeholder="$t('business.unrestricted')"
+          />
+        </NFormItem>
+        <NFormItem :label="$t('business.allowed-cidrs')" path="allowed_cidrs">
+          <NInput
+            v-model:value="rateLimitModel.allowed_cidrs"
+            type="textarea"
+            :autosize="{ minRows: 3, maxRows: 6 }"
+            :placeholder="$t('business.cidr-input-example')"
           />
         </NFormItem>
         <NAlert type="info" :bordered="false">{{ $t('business.the-threshold-takes-effect-immediately') }}</NAlert>
@@ -545,6 +676,12 @@ onMounted(async () => {
           </NDescriptionsItem>
           <NDescriptionsItem :label="$t('business.rate-limit-minute')">
             {{ detailKey.rate_limit_per_min != null ? detailKey.rate_limit_per_min : $t('business.use-global-default') }}
+          </NDescriptionsItem>
+          <NDescriptionsItem :label="$t('business.max-concurrency')">
+            {{ detailKey.max_concurrency ?? $t('business.unrestricted') }}
+          </NDescriptionsItem>
+          <NDescriptionsItem :label="$t('business.allowed-cidrs')">
+            <span class="whitespace-pre-wrap break-all">{{ detailKey.allowed_cidrs?.join('\n') || $t('business.unrestricted') }}</span>
           </NDescriptionsItem>
           <NDescriptionsItem :label="$t('business.last-used')">{{ formatTime(detailKey.last_used_at) }}</NDescriptionsItem>
           <NDescriptionsItem :label="$t('business.created-at')">{{ formatTime(detailKey.created_at) }}</NDescriptionsItem>

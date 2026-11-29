@@ -106,7 +106,7 @@ func (d Deps) Embeddings(w http.ResponseWriter, r *http.Request) {
 	for _, text := range meta.Input {
 		embeddingTokens += max((len(text)+2)/3, 1)
 	}
-	requestID := uuid.New()
+	requestID := requestIDFromContext(r.Context())
 	r = r.WithContext(withUpstreamTraceMetadata(r.Context(), requestID.String(), ClientProtocolOpenAIChat))
 	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(chain, embeddingTokens, 0)) {
 		return

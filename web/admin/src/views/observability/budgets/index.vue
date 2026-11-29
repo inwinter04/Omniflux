@@ -60,14 +60,6 @@ const editModel = reactive({
   soft_threshold_percent: null as number | null,
   soft_action: 'alert' as 'alert' | 'downgrade_cost'
 });
-const editContext = reactive({
-  scope_name: '',
-  scope_type: 'organization',
-  currency: 'USD',
-  spent_amount: '0.00000000',
-  reserved_amount: '0.00000000',
-  limit_amount: '0.00000000'
-});
 const softActionOptions = computed(() => [
   { label: $t('business.soft-budget-action-alert'), value: 'alert' },
   { label: $t('business.soft-budget-action-downgrade'), value: 'downgrade_cost' }
@@ -368,33 +360,11 @@ function openCreate() {
   showCreate.value = true;
 }
 function handleScopeTypeChange() { formModel.scope_id = scopeOptions.value[0]?.value ?? null; }
-function applyWindowPreset(preset: 'month' | 'next30' | 'quarter') {
-  const now = new Date();
-  if (preset === 'next30') {
-    formModel.window_range = [now.getTime(), now.getTime() + 30 * 86400000];
-    return;
-  }
-  const start = new Date(now.getFullYear(), now.getMonth(), 1);
-  let end: Date;
-  if (preset === 'month') end = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-  else {
-    const quarterStartMonth = Math.floor(now.getMonth() / 3) * 3;
-    start.setMonth(quarterStartMonth, 1);
-    end = new Date(now.getFullYear(), quarterStartMonth + 3, 1);
-  }
-  formModel.window_range = [start.getTime(), end.getTime()];
-}
 function openEdit(row: Api.Management.Budget) {
   editModel.id = row.id;
   editModel.limit_amount = Number(row.limit_amount);
   editModel.soft_threshold_percent = row.soft_threshold_percent ?? null;
   editModel.soft_action = row.soft_action;
-  editContext.scope_name = row.scope_name;
-  editContext.scope_type = row.scope_type;
-  editContext.currency = row.currency;
-  editContext.spent_amount = row.spent_amount;
-  editContext.reserved_amount = row.reserved_amount;
-  editContext.limit_amount = row.limit_amount;
   showEdit.value = true;
 }
 async function handleCreate() {
@@ -534,61 +504,51 @@ onMounted(async () => {
       />
     </NCard>
 
-    <NModal v-model:show="showCreate" preset="card" :title="$t('business.create-budget')" class="w-600px max-w-[92vw]">
+    <NModal v-model:show="showCreate" preset="card" :title="$t('business.create-budget')" class="w-560px">
       <NForm ref="formRef" :model="formModel" :rules="formRules" label-placement="top">
-        <div class="grid grid-cols-1 gap-x-16px sm:grid-cols-2">
-          <NFormItem :label="$t('business.scope-type')" path="scope_type">
-            <NSelect v-model:value="formModel.scope_type" :options="scopeTypeOptions" @update:value="onScopeTypeChange" />
-          </NFormItem>
-          <NFormItem :label="$t('business.budget-subject')" path="scope_id">
-            <NSelect v-model:value="formModel.scope_id" :options="scopeOptions" :placeholder="$t('business.select-subject')" />
-          </NFormItem>
-        </div>
-        <NFormItem :label="$t('business.time-window')" path="window_range">
-          <div class="w-full">
-            <NDatePicker v-model:value="formModel.window_range" type="datetimerange" clearable class="w-full" />
-            <div class="mt-6px flex gap-6px">
-              <NButton size="tiny" secondary class="flex-1 whitespace-nowrap" @click="applyWindowPreset('month')">{{ $t('business.budget-preset-month') }}</NButton>
-              <NButton size="tiny" secondary class="flex-1 whitespace-nowrap" @click="applyWindowPreset('next30')">{{ $t('business.budget-preset-30-days') }}</NButton>
-              <NButton size="tiny" secondary class="flex-1 whitespace-nowrap" @click="applyWindowPreset('quarter')">{{ $t('business.budget-preset-quarter') }}</NButton>
-            </div>
-          </div>
+        <NFormItem :label="$t('business.scope-type')" path="scope_type">
+          <NSelect
+            v-model:value="formModel.scope_type"
+            :options="scopeTypeOptions"
+            @update:value="onScopeTypeChange"
+          />
         </NFormItem>
-        <div class="grid grid-cols-1 gap-x-16px sm:grid-cols-2">
-          <NFormItem :label="$t('business.currency')" path="currency">
-            <NSelect v-model:value="formModel.currency" :options="currencyOptions" />
-          </NFormItem>
-          <NFormItem :label="$t('business.limit')" path="limit_amount">
-            <NInputNumber v-model:value="formModel.limit_amount" :min="0" class="w-full" :placeholder="$t('business.budget-limit-placeholder')">
-              <template #prefix>{{ currencySymbol(formModel.currency) }}</template>
-            </NInputNumber>
-          </NFormItem>
-        </div>
-        <div class="rounded-8px border border-#e5e7eb bg-#f8fafc p-14px dark:border-#2d2d35 dark:bg-#18181c">
-          <div class="mb-12px text-14px font-medium">{{ $t('business.soft-budget-optional') }}</div>
-          <div class="grid grid-cols-1 gap-x-16px sm:grid-cols-2">
-            <NFormItem :label="$t('business.soft-budget-threshold')" path="soft_threshold_percent">
-              <NInputNumber
-                v-model:value="formModel.soft_threshold_percent"
-                :min="1"
-                :max="99"
-                clearable
-                class="w-full"
-                :placeholder="$t('business.soft-budget-threshold-short-placeholder')"
-              >
-                <template #suffix>%</template>
-              </NInputNumber>
-            </NFormItem>
-            <NFormItem :label="$t('business.soft-budget-action')">
-              <NSelect v-model:value="formModel.soft_action" :options="softActionOptions" :disabled="formModel.soft_threshold_percent == null" />
-            </NFormItem>
-          </div>
-          <div class="text-12px text-#64748b dark:text-#94a3b8">
-            <template v-if="formModel.soft_threshold_percent == null">{{ $t('business.soft-budget-hint-empty') }}</template>
-            <template v-else-if="formModel.soft_action === 'downgrade_cost'">{{ $t('business.soft-budget-hint-downgrade') }}</template>
-            <template v-else>{{ $t('business.soft-budget-hint-alert') }}</template>
-          </div>
-        </div>
+        <NFormItem :label="$t('business.budget-subject')" path="scope_id">
+          <NSelect
+            v-model:value="formModel.scope_id"
+            :options="scopeOptions"
+            :placeholder="$t('business.select-subject')"
+          />
+        </NFormItem>
+        <NFormItem :label="$t('business.time-window')" path="window_range">
+          <NDatePicker v-model:value="formModel.window_range" type="datetimerange" clearable class="w-full" />
+        </NFormItem>
+        <NFormItem :label="$t('business.currency')" path="currency">
+          <NSelect v-model:value="formModel.currency" :options="currencyOptions" />
+        </NFormItem>
+        <NFormItem :label="$t('business.limit')" path="limit_amount">
+          <NInputNumber
+            v-model:value="formModel.limit_amount"
+            :min="0"
+            class="w-full"
+            :placeholder="$t('business.maximum-spend-allowed-in-the')"
+          >
+            <template #prefix>{{ formModel.currency }}</template>
+          </NInputNumber>
+        </NFormItem>
+        <NFormItem :label="$t('business.soft-budget-threshold')" path="soft_threshold_percent">
+          <NInputNumber
+            v-model:value="formModel.soft_threshold_percent"
+            :min="1"
+            :max="99"
+            clearable
+            class="w-full"
+            :placeholder="$t('business.soft-budget-threshold-placeholder')"
+          />
+        </NFormItem>
+        <NFormItem :label="$t('business.soft-budget-action')">
+          <NSelect v-model:value="formModel.soft_action" :options="softActionOptions" />
+        </NFormItem>
       </NForm>
       <template #footer>
         <NSpace justify="end">
@@ -598,46 +558,24 @@ onMounted(async () => {
       </template>
     </NModal>
 
-    <NModal v-model:show="showEdit" preset="card" :title="$t('business.adjust-limit')" class="w-520px max-w-[92vw]">
-      <div class="mb-16px rounded-8px border border-#e5e7eb bg-#f8fafc px-14px py-10px text-13px dark:border-#2d2d35 dark:bg-#18181c">
-        {{ $t('business.budget-edit-context', {
-          subject: editContext.scope_name,
-          spent: formatSmartCurrency(editContext.spent_amount, editContext.currency),
-          reserved: formatSmartCurrency(editContext.reserved_amount, editContext.currency),
-          limit: formatSmartCurrency(editContext.limit_amount, editContext.currency)
-        }) }}
-      </div>
+    <NModal v-model:show="showEdit" preset="card" :title="$t('business.adjust-budget-limit')" class="w-480px">
       <NForm ref="editFormRef" :model="editModel" :rules="editRules" label-placement="top">
         <NFormItem :label="$t('business.new-limit')" path="limit_amount">
-          <NInputNumber v-model:value="editModel.limit_amount" :min="0" class="w-full">
-            <template #prefix>{{ currencySymbol(editContext.currency) }}</template>
-          </NInputNumber>
+          <NInputNumber v-model:value="editModel.limit_amount" :min="0" class="w-full" />
         </NFormItem>
-        <div class="rounded-8px border border-#e5e7eb bg-#f8fafc p-14px dark:border-#2d2d35 dark:bg-#18181c">
-          <div class="mb-12px text-14px font-medium">{{ $t('business.soft-budget-optional') }}</div>
-          <div class="grid grid-cols-1 gap-x-16px sm:grid-cols-2">
-            <NFormItem :label="$t('business.soft-budget-threshold')" path="soft_threshold_percent">
-              <NInputNumber
-                v-model:value="editModel.soft_threshold_percent"
-                :min="1"
-                :max="99"
-                clearable
-                class="w-full"
-                :placeholder="$t('business.soft-budget-threshold-short-placeholder')"
-              >
-                <template #suffix>%</template>
-              </NInputNumber>
-            </NFormItem>
-            <NFormItem :label="$t('business.soft-budget-action')">
-              <NSelect v-model:value="editModel.soft_action" :options="softActionOptions" :disabled="editModel.soft_threshold_percent == null" />
-            </NFormItem>
-          </div>
-          <div class="text-12px text-#64748b dark:text-#94a3b8">
-            <template v-if="editModel.soft_threshold_percent == null">{{ $t('business.soft-budget-hint-empty') }}</template>
-            <template v-else-if="editModel.soft_action === 'downgrade_cost'">{{ $t('business.soft-budget-hint-downgrade') }}</template>
-            <template v-else>{{ $t('business.soft-budget-hint-alert') }}</template>
-          </div>
-        </div>
+        <NFormItem :label="$t('business.soft-budget-threshold')" path="soft_threshold_percent">
+          <NInputNumber
+            v-model:value="editModel.soft_threshold_percent"
+            :min="1"
+            :max="99"
+            clearable
+            class="w-full"
+            :placeholder="$t('business.soft-budget-threshold-placeholder')"
+          />
+        </NFormItem>
+        <NFormItem :label="$t('business.soft-budget-action')">
+          <NSelect v-model:value="editModel.soft_action" :options="softActionOptions" />
+        </NFormItem>
       </NForm>
       <template #footer>
         <NSpace justify="end">
@@ -646,6 +584,7 @@ onMounted(async () => {
         </NSpace>
       </template>
     </NModal>
+
   </div>
 </template>
 <style scoped></style>

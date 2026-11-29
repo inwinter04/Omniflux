@@ -3,7 +3,9 @@ package dataplane
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -16,6 +18,8 @@ import (
 // apiKeyContext 是通过 API Key 认证后附到请求上下文上的调用方信息。
 type apiKeyContext struct {
 	RateLimitPerMin int
+	MaxConcurrency  int
+	AllowedCIDRs    []string
 	KeyID           uuid.UUID
 	OrganizationID  uuid.UUID
 	ProjectID       uuid.UUID
@@ -67,13 +71,13 @@ func (d Deps) RequireAPIKey(next http.Handler) http.Handler {
 		var expiresAt *time.Time
 		err := d.Pool.QueryRow(r.Context(), `
 			SELECT k.id, k.organization_id, k.project_id, k.application_id, COALESCE(k.rate_limit_per_min, 0),
-			       k.status, k.expires_at, p.status, a.status
+			       COALESCE(k.max_concurrency, 0), k.allowed_cidrs, k.status, k.expires_at, p.status, a.status
 			FROM api_keys k
 			JOIN projects p ON p.id = k.project_id
 			JOIN applications a ON a.id = k.application_id
 			WHERE k.secret_hash = $1 AND k.deleted_at IS NULL
 		`, hash).Scan(&ctxValue.KeyID, &ctxValue.OrganizationID, &ctxValue.ProjectID, &ctxValue.ApplicationID,
-			&ctxValue.RateLimitPerMin, &status, &expiresAt, &projectStatus, &applicationStatus)
+			&ctxValue.RateLimitPerMin, &ctxValue.MaxConcurrency, &ctxValue.AllowedCIDRs, &status, &expiresAt, &projectStatus, &applicationStatus)
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeProtocolError(w, r, http.StatusUnauthorized, "invalid_api_key", "API key does not exist or has expired.")
 			return
@@ -99,10 +103,43 @@ func (d Deps) RequireAPIKey(next http.Handler) http.Handler {
 			writeProtocolError(w, r, http.StatusForbidden, "application_disabled", "The application that owns this API key is disabled.", apiErrorOptions{Reason: "application_disabled"})
 			return
 		}
+		if len(ctxValue.AllowedCIDRs) > 0 && !apiKeyIPAllowed(clientIP(r), ctxValue.AllowedCIDRs) {
+			writeProtocolError(w, r, http.StatusForbidden, "ip_not_allowed", "The client IP address is not allowed for this API key.", apiErrorOptions{Reason: "ip_not_allowed"})
+			return
+		}
 		if _, err := d.Pool.Exec(r.Context(), `UPDATE api_keys SET last_used_at = now() WHERE id = $1`, ctxValue.KeyID); err != nil {
 			// last_used_at 是统计字段,更新失败不阻断请求,记日志保留真实错误。
 			d.Logger.Warn("update api key last_used_at failed", "api_key_id", ctxValue.KeyID, "error", err)
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), apiKeyContextKey{}, ctxValue)))
 	})
+}
+
+func clientIP(r *http.Request) string {
+	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+		value := strings.TrimSpace(strings.Split(forwarded, ",")[0])
+		if net.ParseIP(value) != nil {
+			return value
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func apiKeyIPAllowed(rawIP string, allowed []string) bool {
+	address, err := netip.ParseAddr(rawIP)
+	if err != nil {
+		return false
+	}
+	address = address.Unmap()
+	for _, value := range allowed {
+		prefix, err := netip.ParsePrefix(value)
+		if err == nil && prefix.Masked().Contains(address) {
+			return true
+		}
+	}
+	return false
 }

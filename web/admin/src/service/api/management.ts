@@ -1128,3 +1128,36 @@ export function fetchRoutePolicyDecisions(
     params
   });
 }
+
+
+export function fetchPublicOIDCProviders() {
+  return request<Api.Management.PublicOIDCProvider[]>({ url: '/auth/oidc/providers' });
+}
+
+export function fetchOIDCProviders() {
+  return request<Api.Management.OIDCProvider[]>({ url: '/system/oidc-providers' });
+}
+
+export function fetchCreateOIDCProvider(params: Api.Management.OIDCProviderParams) {
+  return request<{ id: string }>({ url: '/system/oidc-providers', method: 'post', data: params });
+}
+
+export function fetchUpdateOIDCProvider(id: string, params: Api.Management.OIDCProviderParams) {
+  return request({ url: `/system/oidc-providers/${id}`, method: 'patch', data: params });
+}
+
+export function fetchDeleteOIDCProvider(id: string) {
+  return request({ url: `/system/oidc-providers/${id}`, method: 'delete' });
+}
+
+export function fetchCompliancePolicy() {
+  return request<Api.Management.CompliancePolicy>({ url: '/system/compliance-policy' });
+}
+
+export function fetchUpdateCompliancePolicy(params: Api.Management.UpdateCompliancePolicyParams) {
+  return request<Api.Management.CompliancePolicy>({ url: '/system/compliance-policy', method: 'patch', data: params });
+}
+
+export function fetchUsagePayload(requestID: string) {
+  return request<Api.Management.UsagePayload>({ url: `/usage/records/${encodeURIComponent(requestID)}/payload` });
+}

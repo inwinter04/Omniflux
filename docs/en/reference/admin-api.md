@@ -2,6 +2,8 @@
 
 The admin plane uses server-side session authentication (cookie after login), and data is isolated by organization. The API prefix is `/api/v1`.
 
+For enterprise OIDC sign-in and payload compliance, see the [Enterprise Access & Payload Compliance guide](/en/guides/enterprise-access-compliance).
+
 ## Operations
 
 | Endpoint | Description |

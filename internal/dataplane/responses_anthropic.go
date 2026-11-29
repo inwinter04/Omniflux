@@ -85,7 +85,7 @@ func (d Deps) AnthropicMessages(w http.ResponseWriter, r *http.Request) {
 	if bifrostReq.Params != nil && bifrostReq.Params.MaxOutputTokens != nil && *bifrostReq.Params.MaxOutputTokens > 0 {
 		estOut = *bifrostReq.Params.MaxOutputTokens
 	}
-	requestID := uuid.New()
+	requestID := requestIDFromContext(r.Context())
 	r = r.WithContext(withUpstreamTraceMetadata(r.Context(), requestID.String(), ClientProtocolAnthropicMessages))
 	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(decision.Chain, reqCtx.EstimatedInputTokens, estOut)) {
 		return

@@ -398,7 +398,7 @@ func (d Deps) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if meta.Params != nil && meta.Params.MaxCompletionTokens != nil && *meta.Params.MaxCompletionTokens > 0 {
 		estOut = *meta.Params.MaxCompletionTokens
 	}
-	requestID := uuid.New()
+	requestID := requestIDFromContext(r.Context())
 	r = r.WithContext(withUpstreamTraceMetadata(r.Context(), requestID.String(), decision.Protocol))
 	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(decision.Chain, reqCtx.EstimatedInputTokens, estOut)) {
 		return
@@ -891,7 +891,7 @@ func (d Deps) ExecutePlayground(ctx context.Context, orgID, userID, serviceID uu
 		return PlaygroundResult{}, fmt.Errorf("no eligible candidates matched route policy constraints")
 	}
 
-	requestID := uuid.New()
+	requestID := requestIDFromContext(ctx)
 	if err := d.recordPendingDecision(ctx, requestID, nil, &userID, "route_playground", svc, decision); err != nil {
 		return PlaygroundResult{}, err
 	}
