@@ -149,6 +149,70 @@ function keyStatusTag(row: Api.Management.ApiKey) {
   return h(NTag, { type: status.type, size: 'small', round: true }, { default: () => status.text });
 }
 
+function renderNameCell(row: Api.Management.ApiKey) {
+  return h(NTooltip, null, {
+    trigger: () =>
+      h('div', { class: 'min-w-0' }, [
+        h('div', { class: 'truncate font-medium text-14px text-#1f2937 dark:text-#e5e7eb' }, row.name),
+        h('div', { class: 'mt-4px truncate font-mono text-12px text-#64748b dark:text-#94a3b8' }, row.key_prefix)
+      ]),
+    default: () => row.name
+  });
+}
+
+function renderOwnerCell(row: Api.Management.ApiKey) {
+  return h('div', { class: 'min-w-0' }, [
+    h('div', { class: 'truncate text-13px text-#1f2937 dark:text-#e5e7eb' }, applicationName(row.application_id)),
+    h('div', { class: 'mt-4px truncate text-12px text-#64748b dark:text-#94a3b8' }, projectName(row.project_id))
+  ]);
+}
+
+function renderStatusCell(row: Api.Management.ApiKey) {
+  const expiryText = row.expires_at ? formatTime(row.expires_at) : $t('business.never-expires');
+  return h('div', { class: 'flex flex-col items-start gap-4px' }, [
+    keyStatusTag(row),
+    h(NTooltip, null, {
+      trigger: () =>
+        h('div', { class: 'max-w-full truncate text-12px text-#64748b dark:text-#94a3b8' }, expiryText),
+      default: () => expiryText
+    })
+  ]);
+}
+
+function renderLastUsedCell(row: Api.Management.ApiKey) {
+  const usedText = row.last_used_at ? formatTime(row.last_used_at) : $t('business.never-used');
+  return h(NTooltip, null, {
+    trigger: () => h('div', { class: 'truncate text-13px text-#1f2937 dark:text-#e5e7eb' }, usedText),
+    default: () => usedText
+  });
+}
+
+function renderAccessLimitCell(row: Api.Management.ApiKey) {
+  const rateText =
+    row.rate_limit_per_min != null
+      ? $t('business.rate-limit-display', { count: row.rate_limit_per_min })
+      : $t('business.rate-limit-default');
+  const concurrencyText =
+    row.max_concurrency != null
+      ? $t('business.concurrency-display', { count: row.max_concurrency })
+      : $t('business.concurrency-unlimited');
+  return h('div', { class: 'min-w-0' }, [
+    h('div', { class: 'truncate text-13px text-#1f2937 dark:text-#e5e7eb' }, rateText),
+    h('div', { class: 'mt-4px truncate text-12px text-#64748b dark:text-#94a3b8' }, concurrencyText)
+  ]);
+}
+
+function renderIpAllowlistCell(row: Api.Management.ApiKey) {
+  if (!row.allowed_cidrs?.length) return '—';
+  return h(NTooltip, null, {
+    trigger: () =>
+      h(NTag, { size: 'small', bordered: false, type: 'success' }, {
+        default: () => $t('business.cidr-rules', { count: row.allowed_cidrs.length })
+      }),
+    default: () => h('div', { class: 'max-w-360px whitespace-pre-wrap break-all' }, row.allowed_cidrs.join('\n'))
+  });
+}
+
 const showDetail = ref(false);
 const detailKey = ref<Api.Management.ApiKey | null>(null);
 
@@ -205,112 +269,62 @@ function handleRowMoreAction(key: string | number, row: Api.Management.ApiKey) {
   }
 }
 
-// 列顺序把状态、健康等关键信息排在前面:列多于一屏宽度时,这些列在常见窗口下仍然可见,其余列横向滚动查看。
+// 收拢 12 列为 7 个复合列,让 1440px 视口下的表格不需要横向滚动。
 const columns = computed<DataTableColumns<Api.Management.ApiKey>>(() => [
-  { title: $t('business.name'), key: 'name', ellipsis: { tooltip: true }, width: 160 },
+  { title: $t('business.name'), key: 'name', width: 150, render: row => renderNameCell(row) },
   {
-    title: $t('business.project'),
-    key: 'project_id',
-    ellipsis: { tooltip: true },
+    title: $t('business.belonging'),
+    key: 'owner',
     width: 140,
-    render: row => projectName(row.project_id)
-  },
-  {
-    title: $t('business.application'),
-    key: 'application_id',
-    ellipsis: { tooltip: true },
-    width: 140,
-    render: row => applicationName(row.application_id)
+    render: row => renderOwnerCell(row)
   },
   {
     title: $t('business.status'),
     key: 'status',
-    width: 110,
-    render: row => keyStatusTag(row)
-  },
-  {
-    title: $t('business.expires-at'),
-    key: 'expires_at',
-    width: 170,
-    render: row => (row.expires_at ? formatTime(row.expires_at) : '-')
+    width: 160,
+    render: row => renderStatusCell(row)
   },
   {
     title: $t('business.last-used'),
     key: 'last_used_at',
-    width: 180,
-    render: row => formatTime(row.last_used_at)
-  },
-  {
-    title: $t('business.rate-limit-minute'),
-    key: 'rate_limit_per_min',
-    width: 135,
-    render: row => (row.rate_limit_per_min != null ? String(row.rate_limit_per_min) : '-')
-  },
-  {
-    title: $t('business.max-concurrency'),
-    key: 'max_concurrency',
     width: 120,
-    render: row =>
-      h(
-        NTag,
-        { size: 'small', bordered: false, type: row.max_concurrency ? 'info' : 'default' },
-        { default: () => (row.max_concurrency ? String(row.max_concurrency) : $t('business.unrestricted')) }
-      )
+    render: row => renderLastUsedCell(row)
+  },
+  {
+    title: $t('business.access-limits'),
+    key: 'access-limits',
+    width: 140,
+    render: row => renderAccessLimitCell(row)
   },
   {
     title: $t('business.ip-allowlist'),
     key: 'allowed_cidrs',
-    width: 130,
-    render: row => {
-      if (!row.allowed_cidrs?.length) return $t('business.unrestricted');
-      return h(
-        NTooltip,
-        { trigger: 'hover' },
-        {
-          trigger: () =>
-            h(NTag, { size: 'small', bordered: false, type: 'success' }, { default: () => $t('business.cidr-rules', { count: row.allowed_cidrs.length }) }),
-          default: () => h('div', { class: 'max-w-360px whitespace-pre-wrap break-all' }, row.allowed_cidrs.join('\n'))
-        }
-      );
-    }
-  },
-  { title: $t('business.prefix'), key: 'key_prefix', ellipsis: { tooltip: true }, width: 120 },
-  {
-    title: $t('business.created-at'),
-    key: 'created_at',
-    width: 180,
-    render: row => formatTime(row.created_at)
+    width: 90,
+    render: row => renderIpAllowlistCell(row)
   },
   {
     title: $t('business.actions'),
     key: 'actions',
-    width: 290,
-    // 操作列固定在右侧:列多于一屏宽度时,行内操作不用横向滚动也能点到。
-    fixed: 'right',
+    width: 300,
     render(row) {
       // 详情与接入配置对所有角色开放;限流、启停、删除只给可管理角色。
       const buttons: ReturnType<typeof h>[] = [
         h(
           NButton,
-          { size: 'small', quaternary: true, type: 'primary', onClick: () => openQuickConnect('', row.name) },
+          { size: 'small', quaternary: true, type: 'primary', class: 'px-8px', onClick: () => openQuickConnect('', row.name) },
           { default: () => $t('business.quick-connect') }
         ),
         h(
           NButton,
-          { size: 'small', quaternary: true, type: 'primary', onClick: () => openDetail(row) },
+          { size: 'small', quaternary: true, type: 'primary', class: 'px-8px', onClick: () => openDetail(row) },
           { default: () => $t('business.details') }
         )
       ];
-      if (!canManage.value) return h(NSpace, { size: 4 }, { default: () => buttons });
+      if (!canManage.value) return h(NSpace, { size: 2, wrap: false }, { default: () => buttons });
       buttons.push(
         h(
           NButton,
-          {
-            size: 'small',
-            quaternary: true,
-            type: 'primary',
-            onClick: () => openRateLimit(row)
-          },
+          { size: 'small', quaternary: true, type: 'primary', class: 'px-8px', onClick: () => openRateLimit(row) },
           { default: () => $t('business.rate-limit') }
         ),
         h(
@@ -321,11 +335,11 @@ const columns = computed<DataTableColumns<Api.Management.ApiKey>>(() => [
             onSelect: key => handleRowMoreAction(key, row)
           },
           {
-            default: () => h(NButton, { size: 'small', quaternary: true }, { default: () => $t('business.more') })
+            default: () => h(NButton, { size: 'small', quaternary: true, class: 'px-8px' }, { default: () => $t('business.more') })
           }
         )
       );
-      return h(NSpace, { size: 4 }, { default: () => buttons });
+      return h(NSpace, { size: 2, wrap: false }, { default: () => buttons });
     }
   }
 ]);
@@ -521,7 +535,7 @@ onMounted(async () => {
           </NButton>
         </NSpace>
       </template>
-      <NDataTable :columns="columns" :data="list" :loading="loading" :bordered="false" :scroll-x="1580" />
+      <NDataTable :columns="columns" :data="list" :loading="loading" :bordered="false" :scroll-x="1100" table-layout="fixed" />
     </NCard>
 
     <NModal v-model:show="showCreate" preset="card" :title="$t('business.create-api-key')" class="w-560px max-w-[calc(100vw-32px)]">

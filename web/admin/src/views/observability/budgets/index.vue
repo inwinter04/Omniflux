@@ -500,6 +500,7 @@ onMounted(async () => {
         :loading="loading"
         :bordered="false"
         :scroll-x="960"
+        table-layout="fixed"
         :row-key="(row: Api.Management.Budget) => row.id"
       />
     </NCard>
