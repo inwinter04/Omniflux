@@ -83,6 +83,7 @@ func awaitFirstStreamChunk(ctx context.Context, stream chan *schemas.BifrostStre
 func (d Deps) handleStreamChain(r *http.Request, w http.ResponseWriter, requestID uuid.UUID, keyCtx *apiKeyContext,
 	svc resolvedService, decision RouteDecision, requestedModel string, input []schemas.ChatMessage,
 	params *schemas.ChatParameters, start time.Time, observer *completionObserver) {
+	r = r.WithContext(validateAttemptMetadata(r.Context(), ClientProtocolOpenAIChat))
 	rp := svc.Policy.RetryPolicy
 	cb := svc.Policy.CircuitBreaker
 	perTimeout := time.Duration(svc.Policy.ProviderTimeoutMS) * time.Millisecond
@@ -102,7 +103,9 @@ func (d Deps) handleStreamChain(r *http.Request, w http.ResponseWriter, requestI
 	attempts := make([]AttemptRecord, 0, len(decision.Chain))
 	skipAccounts := make(map[string]bool)
 	sawCircuitDenial := false
+	fallbacks := fallbackTracker{ctx: r.Context()}
 	var winnerGuard halfOpenAttempt
+	var winnerAttempt *upstreamAttemptSpan
 	var (
 		winningCand   candidate
 		winningStream chan *schemas.BifrostStreamChunk
@@ -113,7 +116,7 @@ func (d Deps) handleStreamChain(r *http.Request, w http.ResponseWriter, requestI
 		lastTTFT      bool
 		clientAborted bool
 	)
-	recordTTFT := func(cand candidate, attemptMS, retryIdx int, guard halfOpenAttempt) bool {
+	recordTTFT := func(cand candidate, attemptMS, retryIdx int, guard halfOpenAttempt, attempt *upstreamAttemptSpan) bool {
 		lastTTFT = true
 		lastErr = &schemas.BifrostError{
 			StatusCode: intPtr(http.StatusGatewayTimeout),
@@ -123,11 +126,14 @@ func (d Deps) handleStreamChain(r *http.Request, w http.ResponseWriter, requestI
 		action := ClassifyAttemptOutcome(http.StatusGatewayTimeout, "ttft_timeout", "first_token_timeout", rp)
 		guard.consume()
 		d.Breaker().RecordFailure(r.Context(), cand.ID, http.StatusGatewayTimeout, "ttft_timeout", "first_token_timeout", rp, cb)
-		attempts = append(attempts, AttemptRecord{
+		record := AttemptRecord{
 			CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 			StatusCode: http.StatusGatewayTimeout, ErrorClass: "ttft_timeout", ErrorType: "first_token_timeout",
 			ErrorMessage: "first token timeout", LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "ttft_timeout",
-		})
+		}
+		attempt.finish(record, usageSnapshot{})
+		attempts = append(attempts, record)
+		fallbacks.fail(cand, record)
 		return action.ShouldFallback
 	}
 
@@ -146,12 +152,17 @@ candidateLoop:
 		}
 		provider, err := bifrostx.EngineProviderKey(cand.AccountID, cand.Provider, cand.APIProtocol)
 		if err != nil {
-			attempts = append(attempts, AttemptRecord{
+			record := AttemptRecord{
 				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 				ErrorClass: "unsupported_provider", ErrorMessage: err.Error(), Outcome: "failed",
-			})
+			}
+			_, attempt := startUpstreamAttempt(r.Context(), svc, cand, idx, 0)
+			attempt.finish(record, usageSnapshot{})
+			attempts = append(attempts, record)
+			fallbacks.fail(cand, record)
 			continue
 		}
+		fallbacks.next(cand)
 
 		isFinalCandidate := idx == len(decision.Chain)-1
 		preCommitTimeout := ttftDur
@@ -171,14 +182,18 @@ candidateLoop:
 				if isHalfOpen {
 					outcome = "circuit_half_open_saturated"
 				}
-				attempts = append(attempts, AttemptRecord{
+				record := AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 					RetryCount: retryIdx, Outcome: outcome,
-				})
+				}
+				circuitAttemptSpan(r.Context(), svc, cand, idx, retryIdx, outcome)
+				attempts = append(attempts, record)
+				fallbacks.fail(cand, record)
 				break
 			}
 			attemptStart := time.Now()
-			ctrl := newStreamAttemptControl(r.Context(), preCommitTimeout)
+			traceCtx, attempt := startUpstreamAttempt(r.Context(), svc, cand, idx, retryIdx)
+			ctrl := newStreamAttemptControl(traceCtx, preCommitTimeout)
 			bctx := schemas.NewBifrostContext(ctrl.ctx, schemas.NoDeadline)
 			bctx.SetValue(schemas.BifrostContextKeyAPIKeyID, cand.AccountID)
 			bctx.SetValue(schemas.BifrostContextKeyStreamIdleTimeout, idleTimeout)
@@ -203,11 +218,14 @@ candidateLoop:
 				attemptMS := int(time.Since(attemptStart).Milliseconds())
 				if r.Context().Err() != nil {
 					halfOpen.release(r.Context())
+					record := AttemptRecord{CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel, RetryCount: retryIdx, Outcome: "interrupted"}
+					attempt.finish(record, usageSnapshot{})
+					attempts = append(attempts, record)
 					clientAborted = true
 					break candidateLoop
 				}
 				if wasTTFT {
-					if !recordTTFT(cand, attemptMS, retryIdx, halfOpen) {
+					if !recordTTFT(cand, attemptMS, retryIdx, halfOpen, attempt) {
 						break candidateLoop
 					}
 					break
@@ -225,6 +243,13 @@ candidateLoop:
 				d.Breaker().RecordFailure(r.Context(), cand.ID, statusCode, errCode, errType, rp, cb)
 				lastErr = bifrostErr
 				lastTTFT = false
+				record := AttemptRecord{
+					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
+					StatusCode: statusCode, ErrorClass: action.Class, ErrorType: errType, ErrorMessage: errMsg,
+					LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "failed",
+				}
+				attempt.finish(record, usageSnapshot{})
+				attempts = append(attempts, record)
 
 				if action.ShouldRetry && retryIdx < maxRetries && r.Context().Err() == nil {
 					backoff := 250 * time.Millisecond
@@ -239,11 +264,7 @@ candidateLoop:
 						break candidateLoop
 					}
 				}
-				attempts = append(attempts, AttemptRecord{
-					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
-					StatusCode: statusCode, ErrorClass: action.Class, ErrorType: errType, ErrorMessage: errMsg,
-					LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "failed",
-				})
+				fallbacks.fail(cand, record)
 				if action.SkipSameAccount {
 					skipAccounts[cand.AccountID] = true
 				}
@@ -260,12 +281,15 @@ candidateLoop:
 			if r.Context().Err() != nil {
 				halfOpen.release(r.Context())
 				ctrl.cancel()
+				record := AttemptRecord{CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel, RetryCount: retryIdx, Outcome: "interrupted"}
+				attempt.finish(record, snap)
+				attempts = append(attempts, record)
 				clientAborted = true
 				break candidateLoop
 			}
 			if wasTTFT {
 				ctrl.cancel()
-				if !recordTTFT(cand, attemptMS, retryIdx, halfOpen) {
+				if !recordTTFT(cand, attemptMS, retryIdx, halfOpen, attempt) {
 					break candidateLoop
 				}
 				break
@@ -285,11 +309,14 @@ candidateLoop:
 					halfOpen.release(r.Context())
 				}
 				d.Breaker().RecordFailure(r.Context(), cand.ID, statusCode, errCode, errType, rp, cb)
-				attempts = append(attempts, AttemptRecord{
+				record := AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 					StatusCode: statusCode, ErrorClass: action.Class, ErrorType: errType, ErrorMessage: errMsg,
 					LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "failed",
-				})
+				}
+				attempt.finish(record, snap)
+				attempts = append(attempts, record)
+				fallbacks.fail(cand, record)
 				if action.SkipSameAccount {
 					skipAccounts[cand.AccountID] = true
 				}
@@ -309,11 +336,14 @@ candidateLoop:
 				}
 				halfOpen.consume()
 				d.Breaker().RecordFailure(r.Context(), cand.ID, http.StatusBadGateway, "", "upstream_error", rp, cb)
-				attempts = append(attempts, AttemptRecord{
+				record := AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 					StatusCode: http.StatusBadGateway, ErrorClass: "server_error", ErrorType: "upstream_error",
-					ErrorMessage: "empty stream", LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "failed",
-				})
+					ErrorMessage: "empty stream", LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "empty_stream",
+				}
+				attempt.finish(record, snap)
+				attempts = append(attempts, record)
+				fallbacks.fail(cand, record)
 				if !rp.FallbackOnServerError {
 					break candidateLoop
 				}
@@ -322,6 +352,7 @@ candidateLoop:
 
 			// 首个有效内容已经就绪：锁定当前候选并退出尝试循环，开始 SSE 流式提交。
 			winnerGuard = halfOpen
+			winnerAttempt = attempt
 			winningCand = cand
 			winningStream = stream
 			firstResp = resp
@@ -367,11 +398,11 @@ candidateLoop:
 		writeBifrostError(w, lastErr)
 		return
 	}
-	defer winnerGuard.release(context.WithoutCancel(r.Context()))
-	defer cancelWinner()
-
 	flusher, ok := w.(http.Flusher)
 	if !ok {
+		winnerAttempt.finish(AttemptRecord{CandidateID: winningCand.ID, Provider: winningCand.Provider, UpstreamModel: winningCand.UpstreamModel, Outcome: "failed", ErrorClass: "streaming_unsupported"}, initSnapshot)
+		winnerGuard.release(context.WithoutCancel(r.Context()))
+		cancelWinner()
 		if observer != nil {
 			observer.onComplete("failed", DebugResult{TotalMS: int(time.Since(start).Milliseconds())}, errors.New("The current connection does not support streaming responses."))
 		}
@@ -387,6 +418,10 @@ candidateLoop:
 	// Clear connection write deadline once SSE headers are committed so long responses are not cut at http.Server.WriteTimeout.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	flusher.Flush()
+	finishStream := d.beginStream()
+	defer finishStream()
+	defer winnerGuard.release(context.WithoutCancel(r.Context()))
+	defer cancelWinner()
 
 	writeEvent := func(payload []byte) bool {
 		if _, err := w.Write(append(append([]byte("data: "), payload...), '\n', '\n')); err != nil {
@@ -399,6 +434,12 @@ candidateLoop:
 	elapsedFirst := int(time.Since(start).Milliseconds())
 	firstTokenMS := &elapsedFirst
 	snapshot := initSnapshot
+	defer func() {
+		winnerAttempt.finish(AttemptRecord{
+			CandidateID: winningCand.ID, Provider: winningCand.Provider, UpstreamModel: winningCand.UpstreamModel,
+			Outcome: "interrupted",
+		}, snapshot)
+	}()
 	chunkID := firstResp.ID
 	chunkCreated := firstResp.Created
 	servedProvider := logicalProviderName(winningCand.Provider)
@@ -476,10 +517,12 @@ candidateLoop:
 	}
 
 	if interrupted {
-		attempts = append(attempts, AttemptRecord{
+		record := AttemptRecord{
 			CandidateID: winningCand.ID, Provider: winningCand.Provider, UpstreamModel: winningCand.UpstreamModel,
 			LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "interrupted",
-		})
+		}
+		winnerAttempt.finish(record, snapshot)
+		attempts = append(attempts, record)
 		d.recordStreamInterrupted(r.Context(), keyCtx, requestID, winningCand, attempts, start, firstTokenMS, snapshot)
 		if observer != nil {
 			observer.onComplete("interrupted", DebugResult{
@@ -502,11 +545,13 @@ candidateLoop:
 			winnerGuard.release(r.Context())
 		}
 		d.Breaker().RecordFailure(r.Context(), winningCand.ID, statusCode, errCode, errType, rp, cb)
-		attempts = append(attempts, AttemptRecord{
+		record := AttemptRecord{
 			CandidateID: winningCand.ID, Provider: winningCand.Provider, UpstreamModel: winningCand.UpstreamModel,
 			StatusCode: statusCode, ErrorType: errType, ErrorMessage: errMsg,
 			LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "failed",
-		})
+		}
+		winnerAttempt.finish(record, snapshot)
+		attempts = append(attempts, record)
 		errorPayload := apiErrorEvent(http.StatusBadGateway, "upstream_error", "Upstream request failed.", requestID.String(),
 			apiErrorOptions{Type: "upstream_error", Reason: "upstream_request_failed", Detail: errMsg, Params: map[string]any{"upstream_type": errType}})
 		_ = writeEvent(errorPayload)
@@ -535,10 +580,11 @@ candidateLoop:
 		d.Affinity().Set(context.WithoutCancel(r.Context()), svc.ID.String(), decision.SessionKey, winningCand.ID,
 			time.Duration(svc.Policy.SessionAffinity.TTLSeconds)*time.Second)
 	}
-	attempts = append(attempts, AttemptRecord{
+	record := AttemptRecord{
 		CandidateID: winningCand.ID, Provider: winningCand.Provider, UpstreamModel: winningCand.UpstreamModel,
 		StatusCode: http.StatusOK, LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "success",
-	})
+	}
+	attempts = append(attempts, record)
 
 	final := chatStreamChunk{
 		ID:      chunkID,
@@ -585,6 +631,7 @@ candidateLoop:
 		return
 	}
 	flusher.Flush()
+	winnerAttempt.finish(record, snapshot)
 
 	total := int(time.Since(start).Milliseconds())
 	store := usageStore{pool: d.Pool, fxRates: d.fxRatesSnapshot()}

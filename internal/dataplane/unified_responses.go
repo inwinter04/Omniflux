@@ -356,6 +356,7 @@ type attemptContextPreparer func(bctx *schemas.BifrostContext, cand candidate)
 
 func (d Deps) executeResponsesNonStreamChain(ctx context.Context, svc resolvedService, chain routeChain,
 	req *schemas.BifrostResponsesRequest, prepareCtx attemptContextPreparer) (candidate, *schemas.BifrostResponsesResponse, []AttemptRecord, *schemas.BifrostError) {
+	ctx = validateAttemptMetadata(ctx, ClientProtocolOpenAIResponses)
 	rp := svc.Policy.RetryPolicy
 	cb := svc.Policy.CircuitBreaker
 	perTimeout := time.Duration(svc.Policy.ProviderTimeoutMS) * time.Millisecond
@@ -365,10 +366,11 @@ func (d Deps) executeResponsesNonStreamChain(ctx context.Context, svc resolvedSe
 
 	attempts := make([]AttemptRecord, 0, len(chain))
 	skipAccounts := make(map[string]bool)
+	fallbacks := fallbackTracker{ctx: ctx}
 	var lastErr *schemas.BifrostError
 	sawCircuitDenial := false
 
-	for _, cand := range chain {
+	for attemptIdx, cand := range chain {
 		if ctx.Err() != nil {
 			break
 		}
@@ -381,12 +383,17 @@ func (d Deps) executeResponsesNonStreamChain(ctx context.Context, svc resolvedSe
 		}
 		provider, err := bifrostx.EngineProviderKey(cand.AccountID, cand.Provider, cand.APIProtocol)
 		if err != nil {
-			attempts = append(attempts, AttemptRecord{
+			record := AttemptRecord{
 				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 				ErrorClass: "unsupported_provider", ErrorMessage: err.Error(), Outcome: "failed",
-			})
+			}
+			_, attempt := startUpstreamAttempt(ctx, svc, cand, attemptIdx, 0)
+			attempt.finish(record, usageSnapshot{})
+			attempts = append(attempts, record)
+			fallbacks.fail(cand, record)
 			continue
 		}
+		fallbacks.next(cand)
 
 		maxRetries := rp.MaxRetriesPerCandidate
 		for retryIdx := 0; retryIdx <= maxRetries; retryIdx++ {
@@ -398,14 +405,18 @@ func (d Deps) executeResponsesNonStreamChain(ctx context.Context, svc resolvedSe
 				if isHalfOpen {
 					outcome = "circuit_half_open_saturated"
 				}
-				attempts = append(attempts, AttemptRecord{
+				record := AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 					RetryCount: retryIdx, Outcome: outcome,
-				})
+				}
+				circuitAttemptSpan(ctx, svc, cand, attemptIdx, retryIdx, outcome)
+				attempts = append(attempts, record)
+				fallbacks.fail(cand, record)
 				break
 			}
 			attemptStart := time.Now()
-			attemptCtx, cancelAttempt := context.WithTimeout(ctx, perTimeout)
+			traceCtx, attempt := startUpstreamAttempt(ctx, svc, cand, attemptIdx, retryIdx)
+			attemptCtx, cancelAttempt := context.WithTimeout(traceCtx, perTimeout)
 			bctx := schemas.NewBifrostContext(attemptCtx, time.Now().Add(perTimeout))
 			bctx.SetValue(schemas.BifrostContextKeyAPIKeyID, cand.AccountID)
 			if prepareCtx != nil {
@@ -430,10 +441,12 @@ func (d Deps) executeResponsesNonStreamChain(ctx context.Context, svc resolvedSe
 			if bifrostErr == nil && resp != nil {
 				halfOpen.consume()
 				d.Breaker().RecordSuccess(ctx, cand.ID)
-				attempts = append(attempts, AttemptRecord{
+				record := AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 					StatusCode: http.StatusOK, LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "success",
-				})
+				}
+				attempt.finish(record, usageFromResponses(resp.Usage))
+				attempts = append(attempts, record)
 				return cand, resp, attempts, nil
 			}
 			if bifrostErr == nil {
@@ -456,6 +469,13 @@ func (d Deps) executeResponsesNonStreamChain(ctx context.Context, svc resolvedSe
 				halfOpen.release(ctx)
 			}
 			d.Breaker().RecordFailure(ctx, cand.ID, statusCode, errCode, errType, rp, cb)
+			record := AttemptRecord{
+				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
+				StatusCode: statusCode, ErrorClass: action.Class, ErrorType: errType, ErrorMessage: errMsg,
+				LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "failed",
+			}
+			attempt.finish(record, usageSnapshot{})
+			attempts = append(attempts, record)
 
 			if action.ShouldRetry && retryIdx < maxRetries && ctx.Err() == nil {
 				backoff := 250 * time.Millisecond
@@ -469,11 +489,7 @@ func (d Deps) executeResponsesNonStreamChain(ctx context.Context, svc resolvedSe
 				}
 			}
 
-			attempts = append(attempts, AttemptRecord{
-				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
-				StatusCode: statusCode, ErrorClass: action.Class, ErrorType: errType, ErrorMessage: errMsg,
-				LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "failed",
-			})
+			fallbacks.fail(cand, record)
 			if action.SkipSameAccount {
 				skipAccounts[cand.AccountID] = true
 			}
@@ -674,11 +690,13 @@ type responsesStreamWinner struct {
 	Cancel    context.CancelFunc
 	Attempts  []AttemptRecord
 	HalfOpen  halfOpenAttempt
+	Attempt   *upstreamAttemptSpan
 }
 
 func (d Deps) openResponsesStreamWinner(r *http.Request, svc resolvedService, decision RouteDecision,
 	req *schemas.BifrostResponsesRequest, prepareCtx attemptContextPreparer) (
 	winner *responsesStreamWinner, attempts []AttemptRecord, lastErr *schemas.BifrostError, lastTTFT bool, clientAborted bool) {
+	r = r.WithContext(validateAttemptMetadata(r.Context(), ClientProtocolOpenAIResponses))
 	rp := svc.Policy.RetryPolicy
 	cb := svc.Policy.CircuitBreaker
 	perTimeout := time.Duration(svc.Policy.ProviderTimeoutMS) * time.Millisecond
@@ -697,8 +715,9 @@ func (d Deps) openResponsesStreamWinner(r *http.Request, svc resolvedService, de
 	attempts = make([]AttemptRecord, 0, len(decision.Chain))
 	skipAccounts := make(map[string]bool)
 	sawCircuitDenial := false
+	fallbacks := fallbackTracker{ctx: r.Context()}
 	var winnerGuard halfOpenAttempt
-	recordTTFT := func(cand candidate, attemptMS, retryIdx int, guard halfOpenAttempt) bool {
+	recordTTFT := func(cand candidate, attemptMS, retryIdx int, guard halfOpenAttempt, attempt *upstreamAttemptSpan) bool {
 		lastTTFT = true
 		lastErr = &schemas.BifrostError{
 			StatusCode: intPtr(http.StatusGatewayTimeout),
@@ -708,11 +727,14 @@ func (d Deps) openResponsesStreamWinner(r *http.Request, svc resolvedService, de
 		action := ClassifyAttemptOutcome(http.StatusGatewayTimeout, "ttft_timeout", "first_token_timeout", rp)
 		guard.consume()
 		d.Breaker().RecordFailure(r.Context(), cand.ID, http.StatusGatewayTimeout, "ttft_timeout", "first_token_timeout", rp, cb)
-		attempts = append(attempts, AttemptRecord{
+		record := AttemptRecord{
 			CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 			StatusCode: http.StatusGatewayTimeout, ErrorClass: "ttft_timeout", ErrorType: "first_token_timeout",
 			ErrorMessage: "first token timeout", LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "ttft_timeout",
-		})
+		}
+		attempt.finish(record, usageSnapshot{})
+		attempts = append(attempts, record)
+		fallbacks.fail(cand, record)
 		return action.ShouldFallback
 	}
 
@@ -731,12 +753,17 @@ candidateLoop:
 		}
 		provider, err := bifrostx.EngineProviderKey(cand.AccountID, cand.Provider, cand.APIProtocol)
 		if err != nil {
-			attempts = append(attempts, AttemptRecord{
+			record := AttemptRecord{
 				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 				ErrorClass: "unsupported_provider", ErrorMessage: err.Error(), Outcome: "failed",
-			})
+			}
+			_, attempt := startUpstreamAttempt(r.Context(), svc, cand, idx, 0)
+			attempt.finish(record, usageSnapshot{})
+			attempts = append(attempts, record)
+			fallbacks.fail(cand, record)
 			continue
 		}
+		fallbacks.next(cand)
 
 		isFinalCandidate := idx == len(decision.Chain)-1
 		preCommitTimeout := ttftDur
@@ -757,16 +784,20 @@ candidateLoop:
 				if isHalfOpen {
 					outcome = "circuit_half_open_saturated"
 				}
-				attempts = append(attempts, AttemptRecord{
+				record := AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 					RetryCount: retryIdx, Outcome: outcome,
-				})
+				}
+				circuitAttemptSpan(r.Context(), svc, cand, idx, retryIdx, outcome)
+				attempts = append(attempts, record)
+				fallbacks.fail(cand, record)
 				break
 			}
 			attemptStart := time.Now()
+			traceCtx, attempt := startUpstreamAttempt(r.Context(), svc, cand, idx, retryIdx)
 			// Stream connections use cancellation + idle timeouts rather than a short whole-request deadline
 			// so long reasoning or generation turns never terminate mid-response at ProviderTimeoutMS.
-			ctrl := newStreamAttemptControl(r.Context(), preCommitTimeout)
+			ctrl := newStreamAttemptControl(traceCtx, preCommitTimeout)
 			bctx := schemas.NewBifrostContext(ctrl.ctx, schemas.NoDeadline)
 			bctx.SetValue(schemas.BifrostContextKeyAPIKeyID, cand.AccountID)
 			bctx.SetValue(schemas.BifrostContextKeyStreamIdleTimeout, idleTimeout)
@@ -793,11 +824,14 @@ candidateLoop:
 				attemptMS := int(time.Since(attemptStart).Milliseconds())
 				if r.Context().Err() != nil {
 					halfOpen.release(r.Context())
+					record := AttemptRecord{CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel, RetryCount: retryIdx, Outcome: "interrupted"}
+					attempt.finish(record, usageSnapshot{})
+					attempts = append(attempts, record)
 					clientAborted = true
 					break candidateLoop
 				}
 				if wasTTFT {
-					if !recordTTFT(cand, attemptMS, retryIdx, halfOpen) {
+					if !recordTTFT(cand, attemptMS, retryIdx, halfOpen, attempt) {
 						break candidateLoop
 					}
 					break
@@ -815,6 +849,13 @@ candidateLoop:
 				d.Breaker().RecordFailure(r.Context(), cand.ID, statusCode, errCode, errType, rp, cb)
 				lastErr = bifrostErr
 				lastTTFT = false
+				record := AttemptRecord{
+					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
+					StatusCode: statusCode, ErrorClass: action.Class, ErrorType: errType, ErrorMessage: errMsg,
+					LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "failed",
+				}
+				attempt.finish(record, usageSnapshot{})
+				attempts = append(attempts, record)
 
 				if action.ShouldRetry && retryIdx < maxRetries && r.Context().Err() == nil {
 					backoff := 250 * time.Millisecond
@@ -829,11 +870,7 @@ candidateLoop:
 						break candidateLoop
 					}
 				}
-				attempts = append(attempts, AttemptRecord{
-					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
-					StatusCode: statusCode, ErrorClass: action.Class, ErrorType: errType, ErrorMessage: errMsg,
-					LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "failed",
-				})
+				fallbacks.fail(cand, record)
 				if action.SkipSameAccount {
 					skipAccounts[cand.AccountID] = true
 				}
@@ -848,7 +885,7 @@ candidateLoop:
 			// If Responses API returned 404/405/501 inside the async stream reader, run a single Chat bridge attempt on this candidate.
 			if !wasTTFT && preErr != nil && shouldBridgeResponsesUnsupported(cand, preErr) && r.Context().Err() == nil {
 				ctrl.cancel()
-				ctrl = newStreamAttemptControl(r.Context(), preCommitTimeout)
+				ctrl = newStreamAttemptControl(traceCtx, preCommitTimeout)
 				bridgeCtx := schemas.NewBifrostContext(ctrl.ctx, schemas.NoDeadline)
 				bridgeCtx.SetValue(schemas.BifrostContextKeyAPIKeyID, cand.AccountID)
 				bridgeCtx.SetValue(schemas.BifrostContextKeyStreamIdleTimeout, idleTimeout)
@@ -879,12 +916,15 @@ candidateLoop:
 			if r.Context().Err() != nil {
 				halfOpen.release(r.Context())
 				ctrl.cancel()
+				record := AttemptRecord{CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel, RetryCount: retryIdx, Outcome: "interrupted"}
+				attempt.finish(record, snap)
+				attempts = append(attempts, record)
 				clientAborted = true
 				break candidateLoop
 			}
 			if wasTTFT {
 				ctrl.cancel()
-				if !recordTTFT(cand, attemptMS, retryIdx, halfOpen) {
+				if !recordTTFT(cand, attemptMS, retryIdx, halfOpen, attempt) {
 					break candidateLoop
 				}
 				break
@@ -904,11 +944,14 @@ candidateLoop:
 					halfOpen.release(r.Context())
 				}
 				d.Breaker().RecordFailure(r.Context(), cand.ID, statusCode, errCode, errType, rp, cb)
-				attempts = append(attempts, AttemptRecord{
+				record := AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 					StatusCode: statusCode, ErrorClass: action.Class, ErrorType: errType, ErrorMessage: errMsg,
 					LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "failed",
-				})
+				}
+				attempt.finish(record, snap)
+				attempts = append(attempts, record)
+				fallbacks.fail(cand, record)
 				if action.SkipSameAccount {
 					skipAccounts[cand.AccountID] = true
 				}
@@ -928,11 +971,14 @@ candidateLoop:
 				}
 				halfOpen.consume()
 				d.Breaker().RecordFailure(r.Context(), cand.ID, http.StatusBadGateway, "", "upstream_error", rp, cb)
-				attempts = append(attempts, AttemptRecord{
+				record := AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 					StatusCode: http.StatusBadGateway, ErrorClass: "server_error", ErrorType: "upstream_error",
-					ErrorMessage: "empty stream", LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "failed",
-				})
+					ErrorMessage: "empty stream", LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "empty_stream",
+				}
+				attempt.finish(record, snap)
+				attempts = append(attempts, record)
+				fallbacks.fail(cand, record)
 				if !rp.FallbackOnServerError {
 					break candidateLoop
 				}
@@ -949,6 +995,7 @@ candidateLoop:
 				Cancel:    ctrl.cancel,
 				Attempts:  attempts,
 				HalfOpen:  winnerGuard,
+				Attempt:   attempt,
 			}, attempts, nil, false, false
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -38,23 +39,22 @@ type ServerDeps struct {
 	ReloadEngine    func(context.Context) error
 	RateLimitPerMin int
 	BudgetFailOpen  bool
+	Draining        *atomic.Bool
+	Streams         *dataplane.StreamTracker
 }
 
 func New(deps ServerDeps) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, middleware.RealIP, middleware.Recoverer)
-	r.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			start := time.Now()
-			sw := middleware.NewWrapResponseWriter(w, req.ProtoMajor)
-			next.ServeHTTP(sw, req)
-			deps.Logger.Info("http request", "method", req.Method, "path", req.URL.Path, "status", sw.Status(), "duration_ms", time.Since(start).Milliseconds(), "request_id", middleware.GetReqID(req.Context()))
-		})
-	})
+	r.Use(func(next http.Handler) http.Handler { return observabilityMiddleware(deps.Logger, next) })
 	r.Get("/livez", func(w http.ResponseWriter, _ *http.Request) {
 		JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	r.Get("/readyz", func(w http.ResponseWriter, req *http.Request) {
+		if deps.Draining != nil && deps.Draining.Load() {
+			JSON(w, http.StatusServiceUnavailable, map[string]string{"status": "draining"})
+			return
+		}
 		ctx, cancel := context.WithTimeout(req.Context(), time.Second)
 		defer cancel()
 		if err := deps.Pool.Ping(ctx); err != nil {
@@ -87,6 +87,7 @@ func New(deps ServerDeps) http.Handler {
 		BudgetFailOpen:        deps.BudgetFailOpen,
 		OnTransportError:      onTransportError,
 		QueryUpstreamBalances: deps.queryAuthorizedUpstreamBalances,
+		Streams:               deps.Streams,
 	}
 	plane.SetRateLimit(deps.Redis, deps.RateLimitPerMin)
 	deps.Plane = &plane

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/inwinter04/omniflux/internal/bifrostx"
 	"github.com/inwinter04/omniflux/internal/bootstrap"
 	"github.com/inwinter04/omniflux/internal/config"
+	"github.com/inwinter04/omniflux/internal/dataplane"
 	"github.com/inwinter04/omniflux/internal/fx"
 	"github.com/inwinter04/omniflux/internal/governance"
 	"github.com/inwinter04/omniflux/internal/httpx"
@@ -72,6 +74,17 @@ func run() error {
 	slog.SetDefault(logger)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	telemetryShutdown, _, err := infra.InitTelemetry(ctx, cfg, logger)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := telemetryShutdown(shutdownCtx); err != nil {
+			logger.Warn("telemetry shutdown failed", "error", err)
+		}
+	}()
 	pool, err := infra.NewPGXPool(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
@@ -132,6 +145,8 @@ func run() error {
 	mailer := mail.NewService(pool, cfg.MasterKey)
 	fxService := fx.NewService(pool, logger)
 	fxService.Start(ctx)
+	draining := &atomic.Bool{}
+	streams := dataplane.NewStreamTracker()
 	handler := httpx.New(httpx.ServerDeps{
 		Logger: logger, Pool: pool, Redis: redisClient, Engine: engine,
 		FX: fxService, Auth: authStore, Mailer: mailer, Env: cfg.Env,
@@ -146,6 +161,8 @@ func run() error {
 		},
 		RateLimitPerMin: cfg.RateLimitPerMin,
 		BudgetFailOpen:  cfg.BudgetFailOpen,
+		Draining:        draining,
+		Streams:         streams,
 	})
 	serverCtx, stopRequests := context.WithCancel(context.Background())
 	defer stopRequests()
@@ -171,13 +188,11 @@ func run() error {
 		}
 	case <-ctx.Done():
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	drainCtx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.ShutdownDrainSeconds)*time.Second)
 	defer cancel()
-	logger.Info("omniflux shutting down")
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		stopRequests()
-		_ = server.Close()
-		return err
+	logger.Info("omniflux shutting down", "drain_seconds", cfg.ShutdownDrainSeconds)
+	if err := httpx.GracefulShutdown(drainCtx, server, draining, stopRequests, streams); err != nil {
+		return fmt.Errorf("graceful shutdown: %w", err)
 	}
 	return nil
 }

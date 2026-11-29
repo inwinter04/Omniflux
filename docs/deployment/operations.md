@@ -48,11 +48,27 @@ Omniflux 内置了标准的云原生探针端点，适合接入 Kubernetes 或 D
 | 端点路径 | 探针类型 | 说明 |
 | :--- | :--- | :--- |
 | `GET /livez` | 存活探针 (Liveness) | 检查服务进程是否存活。只要 Web 容器正在响应即返回 200。 |
-| `GET /readyz` | 就绪探针 (Readiness) | 检查核心外部依赖（PostgreSQL 与 Redis）是否联通就绪。就绪返回 200，故障返回 503。 |
+| `GET /readyz` | 就绪探针 (Readiness) | 正常时检查 PostgreSQL 与 Redis，成功返回 200，依赖故障返回 503；停机摘流后立即返回 503 和 `{"status":"draining"}`，不再执行依赖检查。 |
+
+停机时会先触发上述 draining 状态，再在 `OMNIFLUX_SHUTDOWN_DRAIN_SECONDS`（默认 30 秒）内等待常规请求与 SSE 自然完成。超出窗口的长流会被取消，并以 `interrupted` 完成用量和预算定稿。
 
 ## 指标采集与 Prometheus 监控
 
-系统在 `/metrics` 路径对外输出 Prometheus 兼容指标，涵盖：
-- `omniflux_http_requests_total`：HTTP 请求总数（按 path, status, method 标记）；
-- `omniflux_http_request_duration_seconds`：请求耗时分布直方图；
-- 数据面模型调用业务指标：涵盖 Token 吞吐量、各 Provider 响应延迟分布、Fallback 触发频次以及限流拦截率。
+系统在 `/metrics` 输出以下 Prometheus 指标。HTTP `path` 标签使用 Chi 路由模板，未匹配路由统一为 `unmatched`，不会写入原始 URL path；在端点匹配前被中间件拒绝的请求可能记录父模板（如 `/v1/*`）。
+
+| 指标 | 类型 | 标签 |
+| :--- | :--- | :--- |
+| `omniflux_http_requests_total` | Counter | `method`, `path`, `status`（三位状态码字符串） |
+| `omniflux_http_request_duration_seconds` | Histogram | `method`, `path` |
+| `omniflux_dataplane_requests_total` | Counter | `provider`, `state` |
+| `omniflux_dataplane_request_duration_seconds` | Histogram | `provider`, `state` |
+| `omniflux_dataplane_tokens_total` | Counter | `provider`, `state`, `type`（`input`/`output`/`cached`/`cache_creation`/`reasoning`） |
+| `omniflux_dataplane_cost_usd_total` | Counter | `provider`, `state` |
+| `omniflux_dataplane_fallbacks_total` | Counter | `protocol`, `from_provider`, `to_provider`, `reason` |
+| `omniflux_dataplane_rate_limit_rejected_total` | Counter | `scope`（Key 覆盖阈值为 `api_key`，全局默认阈值为 `global`） |
+| `omniflux_dataplane_active_streams` | Gauge | 无；当前已提交且尚未结束的数据面流数量 |
+| `omniflux_circuit_breaker_redis_fallback_total` | Counter | `op` |
+| `omniflux_provider_account_success_rate_24h` | Gauge | `account_id`, `provider` |
+| `omniflux_provider_account_probe_status` | Gauge | `account_id`, `provider` |
+| `omniflux_proxy_failovers_total` | Counter | `provider_key`, `trigger` |
+| `omniflux_proxy_health_status` | Gauge | `provider_key`, `proxy_id` |

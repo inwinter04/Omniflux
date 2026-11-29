@@ -121,8 +121,13 @@ func (d Deps) GeminiModelAction(w http.ResponseWriter, r *http.Request) {
 		estOut = *bifrostReq.Params.MaxOutputTokens
 	}
 	requestID := uuid.New()
+	r = r.WithContext(withUpstreamTraceMetadata(r.Context(), requestID.String(), ClientProtocolGeminiNative))
 	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(decision.Chain, reqCtx.EstimatedInputTokens, estOut)) {
 		return
+	}
+	if wireReq.Stream {
+		finishLifecycle := d.beginStreamLifecycle()
+		defer finishLifecycle()
 	}
 	defer d.releaseBudget(context.WithoutCancel(r.Context()), requestID)
 	if err := d.recordPendingDecision(r.Context(), requestID, &keyCtx, nil, "api", svc, decision); err != nil {
@@ -208,13 +213,12 @@ func (d Deps) handleGeminiStream(r *http.Request, w http.ResponseWriter, request
 		d.handleResponsesStreamPreCommitFailure(r, w, requestID, keyCtx, decision, attempts, lastErr, lastTTFT, clientAborted, start, ClientProtocolGeminiNative)
 		return
 	}
-	defer winner.Cancel()
-	// 半开许可跟随 winner：成功/重开已消费，中断或未结论路径由此归还。
-	defer winner.HalfOpen.release(context.WithoutCancel(r.Context()))
-
 	useSSE := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("alt")), "sse")
 	flusher, ok := w.(http.Flusher)
 	if !ok {
+		winner.Attempt.finish(AttemptRecord{CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel, Outcome: "failed", ErrorClass: "streaming_unsupported"}, winner.Snapshot)
+		winner.Cancel()
+		winner.HalfOpen.release(context.WithoutCancel(r.Context()))
 		writeProtocolError(w, r, http.StatusInternalServerError, "internal_error", "The current connection does not support streaming responses.",
 			apiErrorOptions{Reason: "streaming_unsupported"})
 		return
@@ -233,11 +237,22 @@ func (d Deps) handleGeminiStream(r *http.Request, w http.ResponseWriter, request
 		_, _ = w.Write([]byte("[\n"))
 	}
 	flusher.Flush()
+	finishStream := d.beginStream()
+	defer finishStream()
+	// 半开许可跟随 winner：成功/重开已消费，中断或未结论路径由此归还。
+	defer winner.HalfOpen.release(context.WithoutCancel(r.Context()))
+	defer winner.Cancel()
 
 	elapsedFirst := int(time.Since(start).Milliseconds())
 	firstTokenMS := &elapsedFirst
 	snapshot := winner.Snapshot
 	attempts = winner.Attempts
+	defer func() {
+		winner.Attempt.finish(AttemptRecord{
+			CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
+			Outcome: "interrupted",
+		}, snapshot)
+	}()
 	state := gemini.NewBifrostToGeminiStreamState()
 	wroteAnyChunk := false
 	sawTerminalEvent := false
@@ -333,10 +348,12 @@ func (d Deps) handleGeminiStream(r *http.Request, w http.ResponseWriter, request
 	}
 
 	if interrupted {
-		attempts = append(attempts, AttemptRecord{
+		record := AttemptRecord{
 			CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
 			LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "interrupted",
-		})
+		}
+		winner.Attempt.finish(record, snapshot)
+		attempts = append(attempts, record)
 		d.recordStreamInterruptedWithProtocol(r.Context(), &keyCtx, requestID, winner.Candidate, attempts, start, firstTokenMS, snapshot, ClientProtocolGeminiNative)
 		return
 	}
@@ -363,11 +380,13 @@ func (d Deps) handleGeminiStream(r *http.Request, w http.ResponseWriter, request
 			winner.HalfOpen.release(r.Context())
 		}
 		d.Breaker().RecordFailure(r.Context(), winner.Candidate.ID, statusCode, errCode, errType, svc.Policy.RetryPolicy, svc.Policy.CircuitBreaker)
-		attempts = append(attempts, AttemptRecord{
+		record := AttemptRecord{
 			CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
 			StatusCode: statusCode, ErrorType: errType, ErrorMessage: errMsg,
 			LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "failed",
-		})
+		}
+		winner.Attempt.finish(record, snapshot)
+		attempts = append(attempts, record)
 		errFrame, _ := json.Marshal(map[string]any{
 			"error": map[string]any{
 				"code":       http.StatusBadGateway,
@@ -399,9 +418,11 @@ func (d Deps) handleGeminiStream(r *http.Request, w http.ResponseWriter, request
 	}
 
 	d.Breaker().RecordSuccess(r.Context(), winner.Candidate.ID)
-	attempts = append(attempts, AttemptRecord{
+	record := AttemptRecord{
 		CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
 		StatusCode: http.StatusOK, LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "success",
-	})
+	}
+	winner.Attempt.finish(record, snapshot)
+	attempts = append(attempts, record)
 	d.finalizeResponsesUsage(r.Context(), requestID, keyCtx, svc, decision, winner.Candidate, attempts, snapshot, ClientProtocolGeminiNative, start, firstTokenMS)
 }

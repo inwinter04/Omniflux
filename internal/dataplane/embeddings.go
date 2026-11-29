@@ -105,6 +105,7 @@ func (d Deps) Embeddings(w http.ResponseWriter, r *http.Request) {
 		embeddingTokens += max((len(text)+2)/3, 1)
 	}
 	requestID := uuid.New()
+	r = r.WithContext(withUpstreamTraceMetadata(r.Context(), requestID.String(), ClientProtocolOpenAIChat))
 	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(chain, embeddingTokens, 0)) {
 		return
 	}
@@ -117,13 +118,14 @@ func (d Deps) Embeddings(w http.ResponseWriter, r *http.Request) {
 	skipAccounts := make(map[string]bool)
 	var lastErr *schemas.BifrostError
 	sawCircuitDenial := false
+	fallbacks := fallbackTracker{ctx: r.Context()}
 	var served candidate
 	var resp *schemas.BifrostEmbeddingResponse
 	var bctx *schemas.BifrostContext
 	pendingRecorded := false
 
 items:
-	for _, cand := range chain {
+	for attemptIdx, cand := range chain {
 		if r.Context().Err() != nil {
 			break
 		}
@@ -136,10 +138,14 @@ items:
 		}
 		provider, err := bifrostx.EngineProviderKey(cand.AccountID, cand.Provider, cand.APIProtocol)
 		if err != nil {
-			attempts = append(attempts, AttemptRecord{
+			record := AttemptRecord{
 				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 				ErrorClass: "unsupported_provider", ErrorMessage: err.Error(), Outcome: "failed",
-			})
+			}
+			_, attempt := startUpstreamAttempt(r.Context(), svc, cand, attemptIdx, 0)
+			attempt.finish(record, usageSnapshot{})
+			attempts = append(attempts, record)
+			fallbacks.fail(cand, record)
 			lastErr = &schemas.BifrostError{
 				StatusCode: intPtr(http.StatusBadGateway),
 				Type:       stringPtr("unsupported_provider"),
@@ -147,6 +153,7 @@ items:
 			}
 			continue
 		}
+		fallbacks.next(cand)
 
 		permitted, isHalfOpen, halfOpen := acquireHalfOpenAttempt(r.Context(), d.Breaker(), cand.ID, cb)
 		if !permitted {
@@ -155,10 +162,13 @@ items:
 			if isHalfOpen {
 				outcome = "circuit_half_open_saturated"
 			}
-			attempts = append(attempts, AttemptRecord{
+			record := AttemptRecord{
 				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 				Outcome: outcome,
-			})
+			}
+			circuitAttemptSpan(r.Context(), svc, cand, attemptIdx, 0, outcome)
+			attempts = append(attempts, record)
+			fallbacks.fail(cand, record)
 			continue
 		}
 
@@ -186,7 +196,9 @@ items:
 			timeout = 60 * time.Second
 		}
 		attemptStart := time.Now()
-		bctx = schemas.NewBifrostContext(r.Context(), time.Now().Add(timeout))
+		traceCtx, attempt := startUpstreamAttempt(r.Context(), svc, cand, attemptIdx, 0)
+		attemptCtx, cancelAttempt := context.WithTimeout(traceCtx, timeout)
+		bctx = schemas.NewBifrostContext(attemptCtx, time.Now().Add(timeout))
 		bctx.SetValue(schemas.BifrostContextKeyAPIKeyID, cand.AccountID)
 		req := &schemas.BifrostEmbeddingRequest{
 			Provider: provider,
@@ -195,15 +207,18 @@ items:
 		}
 
 		resp, bifrostErr := d.Engine.Client().EmbeddingRequest(bctx, req)
+		cancelAttempt()
 		attemptMS := int(time.Since(attemptStart).Milliseconds())
 		if bifrostErr == nil && resp != nil {
 			halfOpen.consume()
 			d.Breaker().RecordSuccess(r.Context(), cand.ID)
 			served = cand
-			attempts = append(attempts, AttemptRecord{
+			record := AttemptRecord{
 				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 				StatusCode: http.StatusOK, LatencyMS: attemptMS, Outcome: "success",
-			})
+			}
+			attempt.finish(record, usageSnapshot(usageFromBifrost(resp.Usage)))
+			attempts = append(attempts, record)
 			break items
 		}
 
@@ -226,11 +241,14 @@ items:
 			halfOpen.release(r.Context())
 		}
 		d.Breaker().RecordFailure(r.Context(), cand.ID, statusCode, errCode, errType, rp, cb)
-		attempts = append(attempts, AttemptRecord{
+		record := AttemptRecord{
 			CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 			StatusCode: statusCode, ErrorClass: action.Class, ErrorType: errType, ErrorMessage: errMsg,
 			LatencyMS: attemptMS, Outcome: "failed",
-		})
+		}
+		attempt.finish(record, usageSnapshot{})
+		attempts = append(attempts, record)
+		fallbacks.fail(cand, record)
 		if action.SkipSameAccount {
 			skipAccounts[cand.AccountID] = true
 		}

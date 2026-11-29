@@ -398,8 +398,13 @@ func (d Deps) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		estOut = *meta.Params.MaxCompletionTokens
 	}
 	requestID := uuid.New()
+	r = r.WithContext(withUpstreamTraceMetadata(r.Context(), requestID.String(), decision.Protocol))
 	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(decision.Chain, reqCtx.EstimatedInputTokens, estOut)) {
 		return
+	}
+	if meta.Stream {
+		finishLifecycle := d.beginStreamLifecycle()
+		defer finishLifecycle()
 	}
 	defer d.releaseBudget(context.WithoutCancel(r.Context()), requestID)
 	if err := d.recordPendingDecision(r.Context(), requestID, &keyCtx, nil, "api", svc, decision); err != nil {
@@ -501,6 +506,7 @@ type completionObserver struct {
 
 func (d Deps) executeNonStreamChain(ctx context.Context, svc resolvedService, chain routeChain,
 	input []schemas.ChatMessage, params *schemas.ChatParameters) (candidate, *schemas.BifrostChatResponse, []AttemptRecord, *schemas.BifrostError) {
+	ctx = validateAttemptMetadata(ctx, ClientProtocolOpenAIChat)
 	rp := svc.Policy.RetryPolicy
 	cb := svc.Policy.CircuitBreaker
 	perTimeout := time.Duration(svc.Policy.ProviderTimeoutMS) * time.Millisecond
@@ -510,10 +516,11 @@ func (d Deps) executeNonStreamChain(ctx context.Context, svc resolvedService, ch
 
 	attempts := make([]AttemptRecord, 0, len(chain))
 	skipAccounts := make(map[string]bool)
+	fallbacks := fallbackTracker{ctx: ctx}
 	var lastErr *schemas.BifrostError
 	sawCircuitDenial := false
 
-	for _, cand := range chain {
+	for attemptIdx, cand := range chain {
 		if ctx.Err() != nil {
 			break
 		}
@@ -526,12 +533,17 @@ func (d Deps) executeNonStreamChain(ctx context.Context, svc resolvedService, ch
 		}
 		provider, err := bifrostx.EngineProviderKey(cand.AccountID, cand.Provider, cand.APIProtocol)
 		if err != nil {
-			attempts = append(attempts, AttemptRecord{
+			record := AttemptRecord{
 				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 				ErrorClass: "unsupported_provider", ErrorMessage: err.Error(), Outcome: "failed",
-			})
+			}
+			_, attempt := startUpstreamAttempt(ctx, svc, cand, attemptIdx, 0)
+			attempt.finish(record, usageSnapshot{})
+			attempts = append(attempts, record)
+			fallbacks.fail(cand, record)
 			continue
 		}
+		fallbacks.next(cand)
 
 		maxRetries := rp.MaxRetriesPerCandidate
 		for retryIdx := 0; retryIdx <= maxRetries; retryIdx++ {
@@ -543,14 +555,18 @@ func (d Deps) executeNonStreamChain(ctx context.Context, svc resolvedService, ch
 				if isHalfOpen {
 					outcome = "circuit_half_open_saturated"
 				}
-				attempts = append(attempts, AttemptRecord{
+				record := AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 					RetryCount: retryIdx, Outcome: outcome,
-				})
+				}
+				circuitAttemptSpan(ctx, svc, cand, attemptIdx, retryIdx, outcome)
+				attempts = append(attempts, record)
+				fallbacks.fail(cand, record)
 				break
 			}
 			attemptStart := time.Now()
-			attemptCtx, cancelAttempt := context.WithTimeout(ctx, perTimeout)
+			traceCtx, attempt := startUpstreamAttempt(ctx, svc, cand, attemptIdx, retryIdx)
+			attemptCtx, cancelAttempt := context.WithTimeout(traceCtx, perTimeout)
 			bctx := schemas.NewBifrostContext(attemptCtx, time.Now().Add(perTimeout))
 			bctx.SetValue(schemas.BifrostContextKeyAPIKeyID, cand.AccountID)
 			req := &schemas.BifrostChatRequest{
@@ -566,10 +582,12 @@ func (d Deps) executeNonStreamChain(ctx context.Context, svc resolvedService, ch
 			if bifrostErr == nil {
 				halfOpen.consume()
 				d.Breaker().RecordSuccess(ctx, cand.ID)
-				attempts = append(attempts, AttemptRecord{
+				record := AttemptRecord{
 					CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 					StatusCode: http.StatusOK, LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "success",
-				})
+				}
+				attempt.finish(record, usageSnapshot(usageFromBifrost(resp.Usage)))
+				attempts = append(attempts, record)
 				return cand, resp, attempts, nil
 			}
 
@@ -585,6 +603,13 @@ func (d Deps) executeNonStreamChain(ctx context.Context, svc resolvedService, ch
 				halfOpen.release(ctx)
 			}
 			d.Breaker().RecordFailure(ctx, cand.ID, statusCode, errCode, errType, rp, cb)
+			record := AttemptRecord{
+				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
+				StatusCode: statusCode, ErrorClass: action.Class, ErrorType: errType, ErrorMessage: errMsg,
+				LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "failed",
+			}
+			attempt.finish(record, usageSnapshot{})
+			attempts = append(attempts, record)
 
 			if action.ShouldRetry && retryIdx < maxRetries && ctx.Err() == nil {
 				backoff := 250 * time.Millisecond
@@ -598,11 +623,7 @@ func (d Deps) executeNonStreamChain(ctx context.Context, svc resolvedService, ch
 				}
 			}
 
-			attempts = append(attempts, AttemptRecord{
-				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
-				StatusCode: statusCode, ErrorClass: action.Class, ErrorType: errType, ErrorMessage: errMsg,
-				LatencyMS: attemptMS, RetryCount: retryIdx, Outcome: "failed",
-			})
+			fallbacks.fail(cand, record)
 			if action.SkipSameAccount {
 				skipAccounts[cand.AccountID] = true
 			}
@@ -875,6 +896,7 @@ func (d Deps) ExecutePlayground(ctx context.Context, orgID, userID, serviceID uu
 	}
 
 	start := time.Now()
+	ctx = withUpstreamTraceMetadata(ctx, requestID.String(), ClientProtocolOpenAIChat)
 	served, resp, attempts, bifrostErr := d.executeNonStreamChain(ctx, svc, decision.Chain, messages, nil)
 	if bifrostErr != nil {
 		d.recordChainFailure(ctx, nil, requestID, decision.Chain, attempts, bifrostErr, start, nil, usageSnapshot{})

@@ -80,8 +80,13 @@ func (d Deps) Responses(w http.ResponseWriter, r *http.Request) {
 		estOut = *bifrostReq.Params.MaxOutputTokens
 	}
 	requestID := uuid.New()
+	r = r.WithContext(withUpstreamTraceMetadata(r.Context(), requestID.String(), ClientProtocolOpenAIResponses))
 	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(decision.Chain, reqCtx.EstimatedInputTokens, estOut)) {
 		return
+	}
+	if isStream {
+		finishLifecycle := d.beginStreamLifecycle()
+		defer finishLifecycle()
 	}
 	defer d.releaseBudget(context.WithoutCancel(r.Context()), requestID)
 	if err := d.recordPendingDecision(r.Context(), requestID, &keyCtx, nil, "api", svc, decision); err != nil {
@@ -131,21 +136,31 @@ func (d Deps) handleResponsesStream(r *http.Request, w http.ResponseWriter, requ
 		d.handleResponsesStreamPreCommitFailure(r, w, requestID, keyCtx, decision, attempts, lastErr, lastTTFT, clientAborted, start, ClientProtocolOpenAIResponses)
 		return
 	}
-	defer winner.Cancel()
-	// 半开许可跟随 winner：成功/重开已消费，中断或未结论路径由此归还。
-	defer winner.HalfOpen.release(context.WithoutCancel(r.Context()))
-
 	flusher, ok := commitSSEHeaders(w)
 	if !ok {
+		winner.Attempt.finish(AttemptRecord{CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel, Outcome: "failed", ErrorClass: "streaming_unsupported"}, winner.Snapshot)
+		winner.Cancel()
+		winner.HalfOpen.release(context.WithoutCancel(r.Context()))
 		writeProtocolError(w, r, http.StatusInternalServerError, "internal_error", "The current connection does not support streaming responses.",
 			apiErrorOptions{Reason: "streaming_unsupported"})
 		return
 	}
+	finishStream := d.beginStream()
+	defer finishStream()
+	// 半开许可跟随 winner：成功/重开已消费，中断或未结论路径由此归还。
+	defer winner.HalfOpen.release(context.WithoutCancel(r.Context()))
+	defer winner.Cancel()
 
 	elapsedFirst := int(time.Since(start).Milliseconds())
 	firstTokenMS := &elapsedFirst
 	snapshot := winner.Snapshot
 	attempts = winner.Attempts
+	defer func() {
+		winner.Attempt.finish(AttemptRecord{
+			CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
+			Outcome: "interrupted",
+		}, snapshot)
+	}()
 	sawTerminalEvent := false
 	normalizer := newResponsesStreamNormalizer(reasoningSummaryMode)
 
@@ -294,10 +309,12 @@ func (d Deps) handleResponsesStream(r *http.Request, w http.ResponseWriter, requ
 
 	if interrupted {
 		logStreamSummary("interrupted")
-		attempts = append(attempts, AttemptRecord{
+		record := AttemptRecord{
 			CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
 			LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "interrupted",
-		})
+		}
+		winner.Attempt.finish(record, snapshot)
+		attempts = append(attempts, record)
 		d.recordStreamInterruptedWithProtocol(r.Context(), &keyCtx, requestID, winner.Candidate, attempts, start, firstTokenMS, snapshot, ClientProtocolOpenAIResponses)
 		return
 	}
@@ -338,11 +355,13 @@ func (d Deps) handleResponsesStream(r *http.Request, w http.ResponseWriter, requ
 			winner.HalfOpen.release(r.Context())
 		}
 		d.Breaker().RecordFailure(r.Context(), winner.Candidate.ID, statusCode, errCode, errType, svc.Policy.RetryPolicy, svc.Policy.CircuitBreaker)
-		attempts = append(attempts, AttemptRecord{
+		record := AttemptRecord{
 			CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
 			StatusCode: statusCode, ErrorType: errType, ErrorMessage: errMsg,
 			LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "failed",
-		})
+		}
+		winner.Attempt.finish(record, snapshot)
+		attempts = append(attempts, record)
 		errPayload := apiErrorEvent(http.StatusBadGateway, "upstream_error", "Upstream request failed.", requestID.String(),
 			apiErrorOptions{Type: "upstream_error", Reason: "upstream_request_failed", Detail: errMsg, Params: map[string]any{"upstream_type": errType}})
 		_, _ = w.Write([]byte("event: error\ndata: " + string(errPayload) + "\n\n"))
@@ -353,10 +372,12 @@ func (d Deps) handleResponsesStream(r *http.Request, w http.ResponseWriter, requ
 
 	logStreamSummary("success")
 	d.Breaker().RecordSuccess(r.Context(), winner.Candidate.ID)
-	attempts = append(attempts, AttemptRecord{
+	record := AttemptRecord{
 		CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
 		StatusCode: http.StatusOK, LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "success",
-	})
+	}
+	winner.Attempt.finish(record, snapshot)
+	attempts = append(attempts, record)
 	d.finalizeResponsesUsage(r.Context(), requestID, keyCtx, svc, decision, winner.Candidate, attempts, snapshot, ClientProtocolOpenAIResponses, start, firstTokenMS)
 }
 
@@ -408,6 +429,7 @@ func (d Deps) ResponsesCompact(w http.ResponseWriter, r *http.Request) {
 
 	start := time.Now()
 	requestID := uuid.New()
+	r = r.WithContext(withUpstreamTraceMetadata(r.Context(), requestID.String(), ClientProtocolOpenAIResponses))
 	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(decision.Chain, reqCtx.EstimatedInputTokens, 2048)) {
 		return
 	}
@@ -423,21 +445,28 @@ func (d Deps) ResponsesCompact(w http.ResponseWriter, r *http.Request) {
 	}
 	var attempts []AttemptRecord
 	var lastErr *schemas.BifrostError
+	fallbacks := fallbackTracker{ctx: r.Context()}
 
-	for _, cand := range decision.Chain {
+	for attemptIdx, cand := range decision.Chain {
 		if bifrostx.EffectiveProtocol(cand.Provider, cand.APIProtocol) != bifrostx.ProtocolOpenAIResponses {
-			attempts = append(attempts, AttemptRecord{
+			record := AttemptRecord{
 				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 				ErrorClass: "unsupported_operation", ErrorMessage: "candidate does not expose OpenAI Responses compaction", Outcome: "failed",
-			})
+			}
+			_, attempt := startUpstreamAttempt(r.Context(), svc, cand, attemptIdx, 0)
+			attempt.finish(record, usageSnapshot{})
+			attempts = append(attempts, record)
+			fallbacks.fail(cand, record)
 			continue
 		}
 		provider, err := bifrostx.EngineProviderKey(cand.AccountID, cand.Provider, cand.APIProtocol)
 		if err != nil {
 			continue
 		}
+		fallbacks.next(cand)
 		attemptStart := time.Now()
-		attemptCtx, cancel := context.WithTimeout(r.Context(), perTimeout)
+		traceCtx, attempt := startUpstreamAttempt(r.Context(), svc, cand, attemptIdx, 0)
+		attemptCtx, cancel := context.WithTimeout(traceCtx, perTimeout)
 		cctx := schemas.NewBifrostContext(attemptCtx, time.Now().Add(perTimeout))
 		cctx.SetValue(schemas.BifrostContextKeyAPIKeyID, cand.AccountID)
 		candCompact := *compactReq
@@ -451,10 +480,12 @@ func (d Deps) ResponsesCompact(w http.ResponseWriter, r *http.Request) {
 
 		if bifrostErr == nil && resp != nil {
 			d.Breaker().RecordSuccess(r.Context(), cand.ID)
-			attempts = append(attempts, AttemptRecord{
+			record := AttemptRecord{
 				CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 				StatusCode: http.StatusOK, LatencyMS: attemptMS, Outcome: "success",
-			})
+			}
+			attempt.finish(record, usageFromResponses(resp.Usage))
+			attempts = append(attempts, record)
 			resp = resp.WithDefaults()
 			if requestedModel != "" {
 				resp.Model = requestedModel
@@ -477,11 +508,14 @@ func (d Deps) ResponsesCompact(w http.ResponseWriter, r *http.Request) {
 		if !isUnsupportedOpErr(bifrostErr) {
 			d.Breaker().RecordFailure(r.Context(), cand.ID, statusCode, errCode, errType, svc.Policy.RetryPolicy, svc.Policy.CircuitBreaker)
 		}
-		attempts = append(attempts, AttemptRecord{
+		record := AttemptRecord{
 			CandidateID: cand.ID, Provider: cand.Provider, UpstreamModel: cand.UpstreamModel,
 			StatusCode: statusCode, ErrorType: errType, ErrorMessage: errMsg,
 			LatencyMS: attemptMS, Outcome: "failed",
-		})
+		}
+		attempt.finish(record, usageSnapshot{})
+		attempts = append(attempts, record)
+		fallbacks.fail(cand, record)
 	}
 
 	if lastErr == nil {

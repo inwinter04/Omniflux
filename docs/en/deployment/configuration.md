@@ -15,8 +15,19 @@ Omniflux follows 12-Factor principles, configuring all runtime behavior through 
 | `OMNIFLUX_HTTP_ADDR` | No | `127.0.0.1:8080` | Bind IP and port (use `0.0.0.0:8080` for Docker containers) |
 | `OMNIFLUX_REDIS_ADDR` | No | `localhost:6379` | Redis host:port connection string |
 | `OMNIFLUX_RATE_LIMIT_PER_MIN`| No | `60` | Global default requests/minute rate limit per API key |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`| No | - | OpenTelemetry OTLP collector endpoint |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`| No | - | OTLP/HTTP endpoint for OpenTelemetry traces, such as `http://otel-collector:4318`; supports bare `host:4318`, HTTP/HTTPS, and custom trace paths |
+| `OTEL_SERVICE_NAME` | No | `omniflux` | `service.name` in the trace Resource |
+| `OMNIFLUX_OTEL_CAPTURE_CONTENT` | No | `false` | Reserved content-capture switch; in the current version, spans are always metadata-only regardless of this setting and never contain prompts, response bodies, or credentials |
+| `OMNIFLUX_SHUTDOWN_DRAIN_SECONDS` | No | `30` | Seconds allowed for established HTTP/SSE requests to finish during shutdown; non-integers and values `<=0` fall back to `30`, and values above `600` are clamped to `600` |
 | `OMNIFLUX_BUDGET_FAIL_OPEN` | No | `false` | Policy for budget database failures: `false` by default fails closed with 503 `budget_unavailable`; only an explicit `true` logs a warning and allows the request |
+
+## OpenTelemetry and Shutdown Draining
+
+`OTEL_EXPORTER_OTLP_ENDPOINT` uses the OTLP/HTTP trace protocol and accepts `http://host:4318`, `https://host:4318`, URLs with `/v1/traces` or a custom path, and a bare `host:4318` (insecure by default). W3C `traceparent`/`tracestate` and Baggage propagation is always enabled. Without an endpoint, the service still creates valid local trace IDs for log correlation but registers no exporter and makes no external trace uploads.
+
+The HTTP root span is `omniflux.http`; each upstream candidate attempt is `omniflux.upstream.attempt`. In the current version, spans always contain only routing, candidate, status, token-count, and other metadata regardless of `OMNIFLUX_OTEL_CAPTURE_CONTENT`. They never include prompts, response bodies, API keys, Authorization headers, session cookies, or proxy credentials; this reserved switch does not change the metadata-only behavior.
+
+On a shutdown signal, `/readyz` immediately stops advertising readiness while established requests continue for up to `OMNIFLUX_SHUTDOWN_DRAIN_SECONDS`. Longer streams are then cancelled and finalized as interrupted, including usage and budget settlement, before buffered traces are flushed.
 
 ## Secret Generation Examples
 

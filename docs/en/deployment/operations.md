@@ -36,11 +36,27 @@ Requires only `OMNIFLUX_DATABASE_URL`. Passwords must be 8–128 characters cont
 | Endpoint | Probe Type | Description |
 | :--- | :--- | :--- |
 | `GET /livez` | Liveness | Returns 200 as long as the HTTP process is responsive. |
-| `GET /readyz` | Readiness | Returns 200 if PostgreSQL and Redis connections are established; returns 503 otherwise. |
+| `GET /readyz` | Readiness | Normally checks PostgreSQL and Redis and returns 200 when ready or 503 on dependency failure. During shutdown draining, it immediately returns 503 with `{"status":"draining"}` without checking dependencies. |
+
+Shutdown sets the draining state first, then allows established HTTP requests and SSE streams to finish within `OMNIFLUX_SHUTDOWN_DRAIN_SECONDS` (30 seconds by default). Streams that exceed the window are cancelled and finalized as `interrupted`, including usage and budget settlement.
 
 ## Prometheus Metrics
 
-Scrape Prometheus metrics at `/metrics`:
-- `omniflux_http_requests_total`
-- `omniflux_http_request_duration_seconds`
-- Model metrics: Token throughput, provider response latencies, fallback frequencies, rate limit rejections.
+Scrape Prometheus metrics at `/metrics`. The HTTP `path` label is the Chi route template, with `unmatched` for unmatched routes; raw URL paths are never used. Requests rejected by middleware before endpoint matching can use a parent template such as `/v1/*`.
+
+| Metric | Type | Labels |
+| :--- | :--- | :--- |
+| `omniflux_http_requests_total` | Counter | `method`, `path`, `status` (three-digit status string) |
+| `omniflux_http_request_duration_seconds` | Histogram | `method`, `path` |
+| `omniflux_dataplane_requests_total` | Counter | `provider`, `state` |
+| `omniflux_dataplane_request_duration_seconds` | Histogram | `provider`, `state` |
+| `omniflux_dataplane_tokens_total` | Counter | `provider`, `state`, `type` (`input`/`output`/`cached`/`cache_creation`/`reasoning`) |
+| `omniflux_dataplane_cost_usd_total` | Counter | `provider`, `state` |
+| `omniflux_dataplane_fallbacks_total` | Counter | `protocol`, `from_provider`, `to_provider`, `reason` |
+| `omniflux_dataplane_rate_limit_rejected_total` | Counter | `scope` (`api_key` for a key override, `global` for the global default) |
+| `omniflux_dataplane_active_streams` | Gauge | None; current committed data-plane streams that have not finished |
+| `omniflux_circuit_breaker_redis_fallback_total` | Counter | `op` |
+| `omniflux_provider_account_success_rate_24h` | Gauge | `account_id`, `provider` |
+| `omniflux_provider_account_probe_status` | Gauge | `account_id`, `provider` |
+| `omniflux_proxy_failovers_total` | Counter | `provider_key`, `trigger` |
+| `omniflux_proxy_health_status` | Gauge | `provider_key`, `proxy_id` |

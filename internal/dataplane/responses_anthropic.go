@@ -86,8 +86,13 @@ func (d Deps) AnthropicMessages(w http.ResponseWriter, r *http.Request) {
 		estOut = *bifrostReq.Params.MaxOutputTokens
 	}
 	requestID := uuid.New()
+	r = r.WithContext(withUpstreamTraceMetadata(r.Context(), requestID.String(), ClientProtocolAnthropicMessages))
 	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(decision.Chain, reqCtx.EstimatedInputTokens, estOut)) {
 		return
+	}
+	if isStream {
+		finishLifecycle := d.beginStreamLifecycle()
+		defer finishLifecycle()
 	}
 	defer d.releaseBudget(context.WithoutCancel(r.Context()), requestID)
 	if err := d.recordPendingDecision(r.Context(), requestID, &keyCtx, nil, "api", svc, decision); err != nil {
@@ -137,21 +142,31 @@ func (d Deps) handleAnthropicStream(r *http.Request, w http.ResponseWriter, requ
 		d.handleResponsesStreamPreCommitFailure(r, w, requestID, keyCtx, decision, attempts, lastErr, lastTTFT, clientAborted, start, ClientProtocolAnthropicMessages)
 		return
 	}
-	defer winner.Cancel()
-	// 半开许可跟随 winner：成功/重开已消费，中断或未结论路径由此归还。
-	defer winner.HalfOpen.release(context.WithoutCancel(r.Context()))
-
 	flusher, ok := commitSSEHeaders(w)
 	if !ok {
+		winner.Attempt.finish(AttemptRecord{CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel, Outcome: "failed", ErrorClass: "streaming_unsupported"}, winner.Snapshot)
+		winner.Cancel()
+		winner.HalfOpen.release(context.WithoutCancel(r.Context()))
 		writeProtocolError(w, r, http.StatusInternalServerError, "internal_error", "The current connection does not support streaming responses.",
 			apiErrorOptions{Reason: "streaming_unsupported"})
 		return
 	}
+	finishStream := d.beginStream()
+	defer finishStream()
+	// 半开许可跟随 winner：成功/重开已消费，中断或未结论路径由此归还。
+	defer winner.HalfOpen.release(context.WithoutCancel(r.Context()))
+	defer winner.Cancel()
 
 	elapsedFirst := int(time.Since(start).Milliseconds())
 	firstTokenMS := &elapsedFirst
 	snapshot := winner.Snapshot
 	attempts = winner.Attempts
+	defer func() {
+		winner.Attempt.finish(AttemptRecord{
+			CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
+			Outcome: "interrupted",
+		}, snapshot)
+	}()
 	convCtx := schemas.NewBifrostContext(r.Context(), schemas.NoDeadline)
 	sawTerminalEvent := false
 
@@ -231,10 +246,12 @@ func (d Deps) handleAnthropicStream(r *http.Request, w http.ResponseWriter, requ
 	}
 
 	if interrupted {
-		attempts = append(attempts, AttemptRecord{
+		record := AttemptRecord{
 			CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
 			LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "interrupted",
-		})
+		}
+		winner.Attempt.finish(record, snapshot)
+		attempts = append(attempts, record)
 		d.recordStreamInterruptedWithProtocol(r.Context(), &keyCtx, requestID, winner.Candidate, attempts, start, firstTokenMS, snapshot, ClientProtocolAnthropicMessages)
 		return
 	}
@@ -261,11 +278,13 @@ func (d Deps) handleAnthropicStream(r *http.Request, w http.ResponseWriter, requ
 			winner.HalfOpen.release(r.Context())
 		}
 		d.Breaker().RecordFailure(r.Context(), winner.Candidate.ID, statusCode, errCode, errType, svc.Policy.RetryPolicy, svc.Policy.CircuitBreaker)
-		attempts = append(attempts, AttemptRecord{
+		record := AttemptRecord{
 			CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
 			StatusCode: statusCode, ErrorType: errType, ErrorMessage: errMsg,
 			LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "failed",
-		})
+		}
+		winner.Attempt.finish(record, snapshot)
+		attempts = append(attempts, record)
 		if errSSE := anthropic.ToAnthropicResponsesStreamError(streamErr); errSSE != "" {
 			_, _ = w.Write([]byte(errSSE))
 			flusher.Flush()
@@ -275,10 +294,12 @@ func (d Deps) handleAnthropicStream(r *http.Request, w http.ResponseWriter, requ
 	}
 
 	d.Breaker().RecordSuccess(r.Context(), winner.Candidate.ID)
-	attempts = append(attempts, AttemptRecord{
+	record := AttemptRecord{
 		CandidateID: winner.Candidate.ID, Provider: winner.Candidate.Provider, UpstreamModel: winner.Candidate.UpstreamModel,
 		StatusCode: http.StatusOK, LatencyMS: int(time.Since(start).Milliseconds()), Outcome: "success",
-	})
+	}
+	winner.Attempt.finish(record, snapshot)
+	attempts = append(attempts, record)
 	d.finalizeResponsesUsage(r.Context(), requestID, keyCtx, svc, decision, winner.Candidate, attempts, snapshot, ClientProtocolAnthropicMessages, start, firstTokenMS)
 }
 

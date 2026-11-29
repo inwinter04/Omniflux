@@ -39,6 +39,7 @@ type Deps struct {
 	BudgetFailOpen        bool
 	OnTransportError      func(providerKey string)
 	QueryUpstreamBalances func(ctx context.Context, orgID, projectID uuid.UUID) ([]UpstreamQuotaItem, error)
+	Streams               *StreamTracker
 
 	rateLimiter *rateLimiter
 	breaker     *CandidateBreaker

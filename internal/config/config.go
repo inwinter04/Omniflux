@@ -12,31 +12,37 @@ import (
 )
 
 type Config struct {
-	Env               string
-	HTTPAddr          string
-	DatabaseURL       string
-	RedisAddr         string
-	BootstrapEmail    string
-	BootstrapPassword string
-	MasterKey         []byte
-	APIKeyPepper      string
-	OTLTEndpoint      string
-	RateLimitPerMin   int
-	BudgetFailOpen    bool
+	Env                  string
+	HTTPAddr             string
+	DatabaseURL          string
+	RedisAddr            string
+	BootstrapEmail       string
+	BootstrapPassword    string
+	MasterKey            []byte
+	APIKeyPepper         string
+	OTLTEndpoint         string
+	OTELServiceName      string
+	OTELCaptureContent   bool
+	ShutdownDrainSeconds int
+	RateLimitPerMin      int
+	BudgetFailOpen       bool
 }
 
 func Load() (Config, error) {
 	c := Config{
-		Env:               getenv("OMNIFLUX_ENV", "development"),
-		HTTPAddr:          getenv("OMNIFLUX_HTTP_ADDR", "127.0.0.1:8080"),
-		DatabaseURL:       os.Getenv("OMNIFLUX_DATABASE_URL"),
-		RedisAddr:         getenv("OMNIFLUX_REDIS_ADDR", "localhost:6379"),
-		BootstrapEmail:    strings.ToLower(strings.TrimSpace(os.Getenv("OMNIFLUX_BOOTSTRAP_EMAIL"))),
-		BootstrapPassword: os.Getenv("OMNIFLUX_BOOTSTRAP_PASSWORD"),
-		APIKeyPepper:      os.Getenv("OMNIFLUX_API_KEY_PEPPER"),
-		OTLTEndpoint:      os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
-		RateLimitPerMin:   getenvInt("OMNIFLUX_RATE_LIMIT_PER_MIN", 60),
-		BudgetFailOpen:    getenvBool("OMNIFLUX_BUDGET_FAIL_OPEN", false),
+		Env:                  getenv("OMNIFLUX_ENV", "development"),
+		HTTPAddr:             getenv("OMNIFLUX_HTTP_ADDR", "127.0.0.1:8080"),
+		DatabaseURL:          os.Getenv("OMNIFLUX_DATABASE_URL"),
+		RedisAddr:            getenv("OMNIFLUX_REDIS_ADDR", "localhost:6379"),
+		BootstrapEmail:       strings.ToLower(strings.TrimSpace(os.Getenv("OMNIFLUX_BOOTSTRAP_EMAIL"))),
+		BootstrapPassword:    os.Getenv("OMNIFLUX_BOOTSTRAP_PASSWORD"),
+		APIKeyPepper:         os.Getenv("OMNIFLUX_API_KEY_PEPPER"),
+		OTLTEndpoint:         os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
+		OTELServiceName:      getenv("OTEL_SERVICE_NAME", "omniflux"),
+		OTELCaptureContent:   getenvBool("OMNIFLUX_OTEL_CAPTURE_CONTENT", false),
+		ShutdownDrainSeconds: getenvDrainSeconds("OMNIFLUX_SHUTDOWN_DRAIN_SECONDS", 30),
+		RateLimitPerMin:      getenvInt("OMNIFLUX_RATE_LIMIT_PER_MIN", 60),
+		BudgetFailOpen:       getenvBool("OMNIFLUX_BUDGET_FAIL_OPEN", false),
 	}
 	masterKey, err := base64.StdEncoding.DecodeString(os.Getenv("OMNIFLUX_MASTER_KEY"))
 	if err != nil {
@@ -79,6 +85,18 @@ func getenvInt(key string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+func getenvDrainSeconds(key string, fallback int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return min(n, 600)
 }
 
 func getenvBool(key string, fallback bool) bool {

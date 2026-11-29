@@ -29,6 +29,21 @@ var (
 		Name: "omniflux_dataplane_cost_usd_total",
 		Help: "Total estimated request cost normalized to USD",
 	}, []string{"provider", "state"})
+
+	metricFallbacksTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "omniflux_dataplane_fallbacks_total",
+		Help: "Total data-plane candidate fallbacks by protocol, provider pair, and reason",
+	}, []string{"protocol", "from_provider", "to_provider", "reason"})
+
+	metricRateLimitRejectedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "omniflux_dataplane_rate_limit_rejected_total",
+		Help: "Total data-plane requests rejected by API key rate limits",
+	}, []string{"scope"})
+
+	metricActiveStreams = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "omniflux_dataplane_active_streams",
+		Help: "Current number of active data-plane streaming responses",
+	})
 )
 
 // recordFinalizedMetrics 在用量定稿时更新业务指标，多币种费用先按实时汇率折算为 USD。
