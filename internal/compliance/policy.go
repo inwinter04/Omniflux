@@ -58,14 +58,22 @@ type Chain struct {
 	Detectors []Detector
 }
 
-func StandardChain() Chain {
-	return Chain{Detectors: []Detector{
-		regexpDetector{name: "secret", expression: regexp.MustCompile(`(?i)Authorization:\s*Bearer\s+[^\s,;"']+|Bearer\s+[A-Za-z0-9._~+/-]{8,}=*|sk-[A-Za-z0-9_-]{16,}|ofk_[A-Za-z0-9._-]{12,}|AKIA[0-9A-Z]{16}`), replacement: "[REDACTED_SECRET]"},
+func SecretDetector() Detector {
+	return regexpDetector{name: "secret", expression: regexp.MustCompile(`(?i)Authorization:\s*Bearer\s+[^\s,;"']+|Bearer\s+[A-Za-z0-9._~+/-]{8,}=*|sk-[A-Za-z0-9_-]{16,}|ofk_[A-Za-z0-9._-]{12,}|AKIA[0-9A-Z]{16}`), replacement: "[REDACTED_SECRET]"}
+}
+
+// PIIDetectors 返回除密钥外的标准个人信息检测器，供 Payload 合规和 Guardrails 复用。
+func PIIDetectors() []Detector {
+	return []Detector{
 		regexpDetector{name: "email", expression: regexp.MustCompile(`\b[A-Za-z0-9.!#$%&'*+/=?^_` + "`" + `{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+\b`), replacement: "[REDACTED_EMAIL]"},
 		regexpDetector{name: "phone", expression: regexp.MustCompile(`\b1[3-9]\d{9}\b`), replacement: "[REDACTED_PHONE]"},
 		regexpDetector{name: "id_card", expression: regexp.MustCompile(`\b[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[0-9Xx]\b`), replacement: "[REDACTED_ID_CARD]"},
 		cardDetector{},
-	}}
+	}
+}
+
+func StandardChain() Chain {
+	return Chain{Detectors: append([]Detector{SecretDetector()}, PIIDetectors()...)}
 }
 
 func (c Chain) Redact(input string) (string, bool) {

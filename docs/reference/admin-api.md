@@ -112,10 +112,27 @@
 | `PATCH /api/v1/system/fx-rates/settings` | 更新汇率自动同步开关与同步周期(1-168 小时，仅平台管理员) |
 | `PUT /api/v1/system/fx-rates/{currency}` | 设置非 USD 货币汇率及手工锁定标记(仅平台管理员) |
 | `POST /api/v1/system/fx-rates/sync` | 立即从 Frankfurter (ECB) 与 Open ER-API 拉取权威汇率(仅平台管理员) |
+| `GET /api/v1/system/guardrail-policy` | 查询组织内容安全策略（需要 `audit:read` 或 `org:read`） |
+| `PATCH /api/v1/system/guardrail-policy` | 部分更新组织内容安全策略（需要 `org:manage`） |
 
 `PATCH /api/v1/system/settings` 按完整配置提交 `public_registration_enabled`、`registration_organization_id`、`registration_role`、`email_verification_required`、可选 `gateway_base_url`（留空则由管理台自动识别当前访问地址）以及可选 `expose_upstream_balance_to_clients`（默认 `false`；开启后未命中网关预算的 API Key 调用 `GET /v1/quota` 时将展示带 60 秒缓存的上游余额/套餐余量）；仅在关闭公开注册时允许组织为空。公开注册默认关闭。开启前必须选择已存在组织和 `pending`（默认，零权限待分配）/ `viewer` / `developer` 默认角色;同一 IP 每分钟最多提交 5 次注册。关闭邮箱验证时注册成功后立即建立会话；开启邮箱验证时先创建待验证账号并发送邮件，验证后才建立会话。操作写入审计事件 `system.settings_updated`、`user.self_registered`、`email.verification_sent` 与 `auth.email_verified`。
 
 邮件令牌由服务端 `crypto/rand` 生成，HMAC-SHA256 哈希后入库，只保存哈希与有效期。验证、邀请和密码重置分别使用一次性令牌；重发会作废旧令牌，撤销邀请会立即失效当前链接。
+
+`GET /api/v1/system/guardrail-policy` 返回组织的内容安全策略；没有配置行时返回默认关闭值。`PATCH /api/v1/system/guardrail-policy` 只更新传入字段，未传入字段保持不变，成功后返回完整策略。`input_enabled`、`output_enabled` 和 `pii_redaction` 是布尔值；`secret_action` 取 `off`、`redact` 或 `block`；`prompt_injection_action` 取 `off`、`flag` 或 `block`。`blocked_keywords` 最多 500 项，每项去除首尾空白后为 1-100 个字符。`custom_rules` 最多 100 项，每项包含 `name`、`pattern` 和 `action`，名称为 1-100 个字符，正则为 1-500 个字符且可编译，动作取 `block` 或 `redact`。响应还包含 `updated_by` 与 `updated_at`。更新成功写入审计事件 `guardrail.policy_updated`。
+
+| 状态 | `code` | `reason` | 场景 |
+| --- | --- | --- | --- |
+| 400 | `GUARDRAIL_SECRET_ACTION_INVALID` | `secret-action-must-be-off-redact-or-block` | 密钥检测动作不合法 |
+| 400 | `GUARDRAIL_INJECTION_ACTION_INVALID` | `prompt-injection-action-must-be-off-flag-or-block` | 提示注入动作不合法 |
+| 400 | `GUARDRAIL_KEYWORDS_INVALID` | `blocked-keywords-must-have-at-most-500-entries-of-1-to-100-characters` | 敏感词数量或长度不合法 |
+| 400 | `GUARDRAIL_RULES_INVALID` | `custom-rules-must-have-valid-name-pattern-and-action` | 自定义规则数量、名称、正则或动作不合法 |
+| 403 | `PERMISSION_DENIED` | `organization-read-permission-is-required` | 读取策略缺少 `audit:read` 或 `org:read` |
+| 403 | `PERMISSION_DENIED` | `permission-denied` | 更新策略缺少 `org:manage` |
+| 500 | `GUARDRAIL_POLICY_READ_FAILED` | `failed-to-query-guardrail-policy` | 读取策略失败 |
+| 500 | `GUARDRAIL_POLICY_UPDATE_FAILED` | `failed-to-update-guardrail-policy` | 更新策略失败 |
+
+对于 `GUARDRAIL_RULES_INVALID`，响应会返回 `params.rule` 指示出错的规则名；规则数量超限时不返回该参数。`detail` 返回具体原因，正则编译失败时为 Go regexp 的错误原文。
 
 ## 预算
 

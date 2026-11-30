@@ -33,3 +33,39 @@ PII redaction is enabled by default for emails, mainland China phone numbers and
 `retention_days` applies to Payloads and Prompt/Agent run history. The maintenance worker deletes expired data and OIDC login states. Organizations without an explicit policy use the 30-day default.
 
 Viewing a usage Payload requires both `usage:read` and `audit:read`. Every successful view records a `usage.payload_viewed` audit event.
+
+## Content safety (Guardrails)
+
+Content safety (Guardrails) is configured per organization and is disabled by default. When input checking is enabled, Omniflux checks conversation text before sending a request upstream, including tool-call arguments; tool definitions and images are outside its scope.
+
+Input checking supports the following rules:
+
+- PII redaction covers emails, phone numbers, ID-card numbers, and bank-card numbers. Omniflux sends the redacted request upstream and, when Payload capture is enabled, stores the redacted request.
+- Secret detection can be set to no action, redact and allow, or block.
+- Prompt-injection patterns can be set to no action, flag only, or block. Rules detect only known patterns and can produce false positives, so start with flag-only observation. Omniflux skips this check for `system`, `developer`, and `assistant` text.
+- Blocked keywords use case-insensitive substring matching, and every match blocks the request.
+- Custom regex rules can block or redact a match.
+
+In the admin console, the custom-rule modal submits rules to the backend for validation and saves them when Confirm is clicked; validated rules take effect immediately. A regex must use Go RE2 syntax, which does not support lookahead, lookbehind, or backreferences. If it is invalid, the modal shows the specific error. Input/output checking switches, built-in checks, and blocked keywords are still saved together by the Save button at the bottom of the page.
+
+Output checking performs only blocked-keyword blocking, custom rules whose action is block, and secret detection set to block; it does not redact output or check for prompt injection. With output checking enabled, Omniflux inspects a streaming response after generation finishes and returns it once; a match returns 400 instead of the model output, while upstream usage already incurred is still metered.
+
+When a blocking rule matches, the client receives a 400 error in the inbound protocol envelope. The `reason` is `guardrail_blocked`, and `params` identify the stage and check. A custom-rule match also returns the `rule` name, but neither the response nor logs contain the matched text. The following example uses the OpenAI-compatible envelope:
+
+```json
+{
+  "error": {
+    "type": "invalid_request_error",
+    "code": "guardrail_blocked",
+    "reason": "guardrail_blocked",
+    "message": "Request blocked by input guardrail.",
+    "params": {
+      "stage": "input",
+      "check": "secret"
+    },
+    "request_id": "req_01JXXXXXXXXXXXX"
+  }
+}
+```
+
+If the Guardrails policy cannot be loaded, the data plane returns 503 with `code` set to `guardrail_unavailable` and `reason` set to `guardrail_check_failed`. Omniflux records `guardrail request blocked`, `guardrail request flagged`, and `guardrail policy load failed` for blocking matches, flag-only matches, and policy load failures respectively; logs never contain matched text. Agent and Prompt debugging in the admin console do not pass through data-plane Guardrails.

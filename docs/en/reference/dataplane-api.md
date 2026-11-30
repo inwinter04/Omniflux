@@ -137,3 +137,23 @@ Errors are encoded in the inbound protocol's native structure while keeping a st
 - **OpenAI Chat / Responses**: `{"error": {"type": "...", "code": "...", "reason": "...", "message": "...", "request_id": "..."}}`
 - **Anthropic Messages**: `{"type": "error", "error": {"type": "invalid_request_error", "code": "...", "reason": "...", "message": "...", "request_id": "..."}}`
 - **Gemini Native**: `{"error": {"code": 400, "status": "INVALID_ARGUMENT", "error_code": "...", "reason": "...", "message": "...", "request_id": "..."}}`
+
+### Guardrail errors
+
+A Guardrails block returns 400 with both `code` and `reason` set to `guardrail_blocked`; `params.stage` is `input` or `output`, and `params.check` is `secret`, `prompt_injection`, `blocked_keyword`, or `custom_rule`. A custom-rule match also includes the rule name in `params.rule`. If the Guardrails policy cannot be loaded, Omniflux returns 503 with `code` set to `guardrail_unavailable` and `reason` set to `guardrail_check_failed`.
+
+```json
+{
+  "error": {
+    "type": "invalid_request_error",
+    "code": "guardrail_blocked",
+    "reason": "guardrail_blocked",
+    "message": "Request blocked by input guardrail.",
+    "params": {
+      "stage": "input",
+      "check": "secret"
+    },
+    "request_id": "req_01JXXXXXXXXXXXX"
+  }
+}
+```

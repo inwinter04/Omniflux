@@ -29,6 +29,7 @@ Starting from v0.1.0, Omniflux is in a stabilization phase; breaking changes to 
 
 - **Unified model services** — separate business-facing logical models from provider deployments, with plan/region presets, automatic model discovery and batch selection, platform-level proxy governance with shared or provider-specific outbound proxies, organization/department/project grants, independent status controls, and multidimensional health insights.
 - **Multi-protocol multimodal gateway** — expose OpenAI Responses/Chat, Anthropic Messages, Gemini Native, and Embeddings with image/PDF input, tool calls, cross-protocol fallback, and SSE streaming.
+- **Content Guardrails** — enable per-organization input/output checks for PII redaction, secrets, prompt injection, blocked keywords, and custom regex rules, disabled by default.
 - **Balance and cost governance** — record a settlement currency on each candidate, meter and aggregate USD, CNY, and other currencies independently, preserve original balance units, and keep quota-window usage and reset times distinct from monetary balances.
 - **Governed routing** — select candidates using hard constraints plus cost, quality, latency, and reliability scores, with conditional rules, retries, circuit breaking, and fallback.
 - **Session affinity and orchestration** — pin consecutive requests to a stable candidate to protect KV caches; `auto_orchestrator` moves between cost and capability tiers across session phases.

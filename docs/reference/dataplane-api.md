@@ -178,3 +178,23 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
   }
 }
 ```
+
+### Guardrail 错误
+
+内容安全拦截返回 400，`code` 与 `reason` 均为 `guardrail_blocked`；`params.stage` 取 `input` 或 `output`，`params.check` 取 `secret`、`prompt_injection`、`blocked_keyword` 或 `custom_rule`。命中自定义规则时，`params` 还包含规则名 `rule`。读取内容安全策略失败返回 503，`code` 为 `guardrail_unavailable`，`reason` 为 `guardrail_check_failed`。
+
+```json
+{
+  "error": {
+    "type": "invalid_request_error",
+    "code": "guardrail_blocked",
+    "reason": "guardrail_blocked",
+    "message": "Request blocked by input guardrail.",
+    "params": {
+      "stage": "input",
+      "check": "secret"
+    },
+    "request_id": "req_01JXXXXXXXXXXXX"
+  }
+}
+```

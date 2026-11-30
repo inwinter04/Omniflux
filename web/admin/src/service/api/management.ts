@@ -1158,6 +1158,14 @@ export function fetchUpdateCompliancePolicy(params: Api.Management.UpdateComplia
   return request<Api.Management.CompliancePolicy>({ url: '/system/compliance-policy', method: 'patch', data: params });
 }
 
+export function fetchGuardrailPolicy() {
+  return request<Api.Management.GuardrailPolicy>({ url: '/system/guardrail-policy' });
+}
+
+export function fetchUpdateGuardrailPolicy(params: Api.Management.UpdateGuardrailPolicyParams) {
+  return request<Api.Management.GuardrailPolicy>({ url: '/system/guardrail-policy', method: 'patch', data: params });
+}
+
 export function fetchUsagePayload(requestID: string) {
   return request<Api.Management.UsagePayload>({ url: `/usage/records/${encodeURIComponent(requestID)}/payload` });
 }

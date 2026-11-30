@@ -430,6 +430,14 @@ export const zhCNBackendErrors: Record<string, string> = {
   'invalid-router-model-id': '智能路由对外模型 ID 仅支持 1-128 位字母、数字与 . _ / -，且需以字母或数字开头',
   'router-model-id-already-exists': '该智能路由对外模型 ID 在当前组织内已存在',
   'invalid-route-policy-orchestrator': '智能编排调度配置无效，请检查会话模式与分级阈值设置',
+  'guardrail_blocked': '内容被安全策略拦截',
+  'guardrail_check_failed': '内容安全检查暂不可用',
+  'secret-action-must-be-off-redact-or-block': '密钥检测动作必须是 off、redact 或 block',
+  'prompt-injection-action-must-be-off-flag-or-block': '提示注入动作必须是 off、flag 或 block',
+  'blocked-keywords-must-have-at-most-500-entries-of-1-to-100-characters': '敏感词最多 500 条，每条长度为 1 到 100 个字符',
+  'custom-rules-must-have-valid-name-pattern-and-action': '自定义规则「{rule}」不合法：{detail}',
+  'failed-to-query-guardrail-policy': '查询内容安全策略失败',
+  'failed-to-update-guardrail-policy': '保存内容安全策略失败',
   agentEmptyResponse: '模型未返回内容',
   promptRunFinalizeFailed: '运行结果保存失败'
 };
@@ -883,6 +891,14 @@ export const enUSBackendErrors: Record<string, string> = {
   'invalid-router-model-id': 'Router model ID must be 1-128 characters starting with a letter or digit (allowed: letters, digits, . _ / -).',
   'router-model-id-already-exists': 'A smart router with this router_model_id already exists in the organization.',
   'invalid-route-policy-orchestrator': 'Invalid auto-orchestrator configuration. Check session mode and tier thresholds.',
+  'guardrail_blocked': 'Content was blocked by the safety policy',
+  'guardrail_check_failed': 'Content safety checks are temporarily unavailable',
+  'secret-action-must-be-off-redact-or-block': 'Secret action must be off, redact, or block',
+  'prompt-injection-action-must-be-off-flag-or-block': 'Prompt injection action must be off, flag, or block',
+  'blocked-keywords-must-have-at-most-500-entries-of-1-to-100-characters': 'Blocked keywords allow at most 500 entries of 1 to 100 characters',
+  'custom-rules-must-have-valid-name-pattern-and-action': 'Custom rule "{rule}" is invalid: {detail}',
+  'failed-to-query-guardrail-policy': 'Failed to query the guardrail policy',
+  'failed-to-update-guardrail-policy': 'Failed to update the guardrail policy',
   agentEmptyResponse: 'The model returned no content',
   promptRunFinalizeFailed: 'Failed to save the run result'
 };

@@ -69,3 +69,16 @@ func TestApplyPolicyAcceptsCustomDetectorChain(t *testing.T) {
 		t.Fatalf("default chain behavior changed: %q", defaultOutput)
 	}
 }
+
+func TestStandardChainDetectorOrder(t *testing.T) {
+	expected := []string{"secret", "email", "phone", "id_card", "card"}
+	chain := StandardChain()
+	if len(chain.Detectors) != len(expected) {
+		t.Fatalf("detector count=%d", len(chain.Detectors))
+	}
+	for index, detector := range chain.Detectors {
+		if detector.Name() != expected[index] {
+			t.Fatalf("detector %d=%s expected=%s", index, detector.Name(), expected[index])
+		}
+	}
+}

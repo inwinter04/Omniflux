@@ -26,6 +26,7 @@ import {
 import { $t } from '@/locales';
 import OIDCSettingsPanel from './modules/oidc-settings-panel.vue';
 import ComplianceSettingsPanel from './modules/compliance-settings-panel.vue';
+import GuardrailSettingsPanel from './modules/guardrail-settings-panel.vue';
 import { usePermission } from '@/hooks/common/permission';
 
 defineOptions({
@@ -836,6 +837,10 @@ onMounted(loadSettings);
             <OIDCSettingsPanel />
             <ComplianceSettingsPanel />
           </NSpace>
+        </NTabPane>
+
+        <NTabPane name="guardrails" :tab="$t('business.settings-tab-guardrails')">
+          <GuardrailSettingsPanel />
         </NTabPane>
       </NTabs>
     </NSpin>

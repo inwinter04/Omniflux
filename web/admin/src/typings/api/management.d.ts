@@ -816,6 +816,37 @@ declare namespace Api {
       'payload_capture_enabled' | 'pii_redaction_enabled' | 'max_payload_bytes' | 'retention_days'
     >;
 
+    interface GuardrailCustomRule {
+      name: string;
+      pattern: string;
+      action: 'block' | 'redact';
+    }
+
+    interface GuardrailPolicy {
+      input_enabled: boolean;
+      output_enabled: boolean;
+      pii_redaction: boolean;
+      secret_action: 'off' | 'redact' | 'block';
+      prompt_injection_action: 'off' | 'flag' | 'block';
+      blocked_keywords: string[];
+      custom_rules: GuardrailCustomRule[];
+      updated_by: string | null;
+      updated_at: string;
+    }
+
+    type UpdateGuardrailPolicyParams = Partial<
+      Pick<
+        GuardrailPolicy,
+        | 'input_enabled'
+        | 'output_enabled'
+        | 'pii_redaction'
+        | 'secret_action'
+        | 'prompt_injection_action'
+        | 'blocked_keywords'
+        | 'custom_rules'
+      >
+    >;
+
     interface UsagePayload {
       request_id: string;
       request_payload: string;
