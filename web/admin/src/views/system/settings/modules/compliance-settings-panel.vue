@@ -34,7 +34,13 @@ async function load() {
 async function save() {
   saving.value = true;
   try {
-    const { data, error } = await fetchUpdateCompliancePolicy(policy);
+    // 只提交可编辑的四个字段：接口返回的 updated_by / updated_at 不属于更新参数，后端会拒绝未知字段。
+    const { data, error } = await fetchUpdateCompliancePolicy({
+      payload_capture_enabled: policy.payload_capture_enabled,
+      pii_redaction_enabled: policy.pii_redaction_enabled,
+      max_payload_bytes: policy.max_payload_bytes,
+      retention_days: policy.retention_days
+    });
     if (!error && data) {
       Object.assign(policy, data);
       window.$message?.success($t('business.compliance-saved'));
