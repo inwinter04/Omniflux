@@ -164,8 +164,11 @@ func TestAccountHealthAlertUsesPersistedUnhealthyStatus(t *testing.T) {
 		if result.ConsecutiveFailures != i+1 || result.Status != want {
 			t.Fatalf("probe %d result=%+v want status=%s", i+1, result, want)
 		}
-		if got := env.outboxCount(t, "provider.unhealthy"); got != 0 {
-			t.Fatalf("probe %d already produced %d unhealthy alerts", i+1, got)
+		// 第 5 次探测才会触发告警，且告警是异步入库的；这里只断言前 4 次没有产生告警。
+		if i < 4 {
+			if got := env.outboxCount(t, "provider.unhealthy"); got != 0 {
+				t.Fatalf("probe %d already produced %d unhealthy alerts", i+1, got)
+			}
 		}
 	}
 	env.waitOutbox(t, "provider.unhealthy", 1)
