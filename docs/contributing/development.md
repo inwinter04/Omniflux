@@ -51,7 +51,7 @@ Vite 会自动将所有 `/api/*` 请求透明反向代理至 Go 后端端口，�
 
 ```bash
 # 1. 运行后端全量并发竞态单元测试
-go test -race ./...
+go test -p 1 -race ./...
 
 # 2. Go 静态语法与安全检查
 go vet ./...
@@ -65,5 +65,7 @@ corepack pnpm --dir web/admin build
 # 5. 文档站静态构建校验（检查死链）
 make docs-build
 ```
+
+各包的集成测试共用同一个测试库，`go test` 必须带 `-p 1` 让各包串行执行，否则会互相删表而出现随机的失败；设置了 `OMNIFLUX_TEST_DATABASE_URL` 时尤其如此。
 
 GitHub Actions CI 会在每次推送分支与创建 PR 时对上述检查进行自动化验证。

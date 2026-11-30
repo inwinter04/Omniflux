@@ -47,9 +47,11 @@ Vite proxies `/api/*` calls to the Go backend with instant hot-reloading.
 Run these validations before submitting pull requests:
 
 ```bash
-go test -race ./...
+go test -p 1 -race ./...
 go vet ./...
 corepack pnpm --dir web/admin typecheck
 corepack pnpm --dir web/admin build
 make docs-build
 ```
+
+Integration tests across packages share one test database, so `go test` must keep `-p 1` to run packages one at a time. Without it, packages drop each other's tables and fail at random; this matters whenever `OMNIFLUX_TEST_DATABASE_URL` is set.
