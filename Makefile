@@ -24,3 +24,9 @@ run:
 	go run ./cmd/omniflux
 docker-build:
 	docker build -t omniflux:latest .
+docs-install:
+	corepack pnpm --dir docs install
+docs-dev:
+	corepack pnpm --dir docs dev
+docs-build:
+	corepack pnpm --dir docs build
