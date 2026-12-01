@@ -102,8 +102,29 @@ Effective permissions are resolved in real time as `base permissions (custom per
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /api/v1/system/settings` | Get public registration, unified gateway URL, and client quota exposure settings (platform administrators only) |
+| `GET /api/v1/system/settings` | Get public registration, unified gateway URL, client quota exposure settings, and current-organization SCIM status (platform administrators only) |
 | `PATCH /api/v1/system/settings` | Update public registration, owning organization, default role, email verification, unified gateway URL, and client quota settings (platform administrators only) |
+
+Both `GET` and `PATCH /api/v1/system/settings` responses include `scim_base_url` and `scim_token_configured`; the URL is derived from the current request, and the flag reports whether the current organization has an unrevoked SCIM token.
+
+### Enterprise identity (SAML / SCIM)
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/v1/auth/saml-providers` | Read enabled SAML provider IDs and display names for the login page |
+| `GET /api/v1/auth/saml/{id}/login` | Start a signed AuthnRequest and browser binding |
+| `POST /api/v1/auth/saml/{id}/callback` | Consume the IdP Response and establish a session |
+| `GET /api/v1/auth/saml/{id}/metadata` | Return SP metadata XML |
+| `GET /api/v1/system/saml-providers` | List SAML configuration for the current organization (platform administrators only; the SP private key is never returned) |
+| `POST /api/v1/system/saml-providers` | Create configuration and generate the SP certificate/key (platform administrators only) |
+| `PATCH /api/v1/system/saml-providers/{id}` | Update IdP and role settings (platform administrators only) |
+| `GET /api/v1/system/saml-providers/{id}/metadata` | Read saved IdP metadata |
+| `PUT /api/v1/system/saml-providers/{id}/metadata` | Upload and parse IdP metadata (JSON `idp_metadata_xml` field, 1 MiB maximum) |
+| `DELETE /api/v1/system/saml-providers/{id}` | Delete a SAML provider (platform administrators only) |
+| `POST /api/v1/scim/tokens` | Generate the organization SCIM token (`user:manage`; plaintext appears once and the response uses `Cache-Control: no-store`) |
+| `DELETE /api/v1/scim/tokens` | Revoke the organization SCIM token (`user:manage`) |
+
+SAML responses include ACS, SP metadata URL, `sp_entity_id`, and `sp_certificate`; `idp_metadata_xml` is not repeated in list responses. The SCIM v2 base URL is `/api/v1/scim/v2` with Bearer authentication. See the enterprise access guide for User mapping, errors, the empty Groups collection, and audit behavior.
 | `GET /api/v1/system/gateway-info` | Get the unified gateway base URL configured in system settings (accessible to any authenticated user; empty means auto-detect) |
 | `GET /api/v1/system/email/settings` | Get the email service configuration; the SMTP password is returned only as a saved/not-saved flag (platform administrators only) |
 | `PATCH /api/v1/system/email/settings` | Update SMTP, sender, and public access URL settings (platform administrators only) |

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"encoding/base64"
 	"net/netip"
 	"slices"
@@ -25,7 +26,7 @@ func TestLoadTelemetryDefaults(t *testing.T) {
 	t.Setenv("OMNIFLUX_OTEL_CAPTURE_CONTENT", "")
 	t.Setenv("OMNIFLUX_SHUTDOWN_DRAIN_SECONDS", "")
 
-	cfg, err := Load()
+	cfg, err := Load(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ func TestLoadShutdownDrainSeconds(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			setRequiredTestEnv(t)
 			t.Setenv("OMNIFLUX_SHUTDOWN_DRAIN_SECONDS", tt.value)
-			cfg, err := Load()
+			cfg, err := Load(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -73,12 +74,26 @@ func TestLoadTelemetryOverrides(t *testing.T) {
 	setRequiredTestEnv(t)
 	t.Setenv("OTEL_SERVICE_NAME", "gateway-test")
 	t.Setenv("OMNIFLUX_OTEL_CAPTURE_CONTENT", "true")
-	cfg, err := Load()
+	cfg, err := Load(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.OTELServiceName != "gateway-test" || !cfg.OTELCaptureContent {
 		t.Fatalf("unexpected telemetry config: %+v", cfg)
+	}
+}
+
+func TestLoadStaticMasterKey(t *testing.T) {
+	setRequiredTestEnv(t)
+	t.Setenv("OMNIFLUX_MASTER_KEY_PROVIDER", "static")
+	want := []byte("0123456789abcdef0123456789abcdef")
+	t.Setenv("OMNIFLUX_MASTER_KEY", base64.StdEncoding.EncodeToString(want))
+	cfg, err := Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.MasterKey, want) {
+		t.Fatalf("master key = %v, want static key", cfg.MasterKey)
 	}
 }
 
@@ -119,7 +134,7 @@ func TestLoadTrustedProxies(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			setRequiredTestEnv(t)
 			t.Setenv("OMNIFLUX_TRUSTED_PROXIES", tt.value)
-			cfg, err := Load()
+			cfg, err := Load(context.Background())
 			if tt.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
 					t.Fatalf("error = %v, want contains %q", err, tt.wantError)

@@ -37,6 +37,7 @@ function sidebar(prefix: string, t: Record<string, string>): DefaultTheme.Sideba
         { text: t.requirements, link: `${prefix}/deployment/requirements` },
         { text: t.configuration, link: `${prefix}/deployment/configuration` },
         { text: t.docker, link: `${prefix}/deployment/docker` },
+        { text: t.kubernetes, link: `${prefix}/deployment/kubernetes` },
         { text: t.fromSource, link: `${prefix}/deployment/from-source` },
         { text: t.operations, link: `${prefix}/deployment/operations` }
       ]
@@ -88,6 +89,7 @@ const zh = {
   requirements: '环境要求与架构规划',
   configuration: '环境变量配置指南',
   docker: 'Docker 镜像部署',
+  kubernetes: 'Kubernetes Helm 部署',
   fromSource: '源码构建与本地运行',
   operations: '用户初始化与运维保障',
   reference: '接口参考',
@@ -117,6 +119,7 @@ const en = {
   requirements: 'Requirements & Architecture',
   configuration: 'Environment Configuration',
   docker: 'Docker Deployment',
+  kubernetes: 'Kubernetes Helm Deployment',
   fromSource: 'Building from Source',
   operations: 'Bootstrap & Operations',
   reference: 'API Reference',

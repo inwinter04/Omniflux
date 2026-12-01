@@ -39,6 +39,7 @@ Omniflux 是一个面向企业的 AI 服务控制平面,用于把分散在多个
 - **软预算与主动告警**:预算支持软阈值与低成本优选,超限和供应商异常通过 Email/Webhook/钉钉/飞书/企业微信/Slack 事务性通知箱主动投递。
 - **审计与决策留痕**:管理操作、登录事件与 PolicyDecision 可追溯。
 - **可观测性**:提供 liveness/readiness 探针、结构化日志、Prometheus 业务指标和 OpenTelemetry Trace。
+- **企业身份接入**：支持企业 OIDC 与 SAML 2.0 单点登录，以及 SCIM 2.0 用户同步。
 - **企业资产治理**:PromptTemplate 支持不可变版本、发布、回滚、组织/部门/项目授权、Markdown 编辑、真实模型调试、多模型对比、测试集评估、AI 评审（LLM-as-judge）与调用审计。
 - **扩展资产治理**:DataSource、KnowledgeBase 与 Plugin 支持不可变版本、发布、回滚、授权、加密密钥、连通性测试与调用审计;本期聚焦登记治理,不含运行时执行。
 - **Agent 对话运行时**:Agent 固定提示词版本与模型配置,支持多轮会话、流式调试、会话历史、API Key 调用、版本固定、运行记录及 Token/成本/延迟归因。
@@ -70,6 +71,8 @@ docker compose up -d
 | `OMNIFLUX_BOOTSTRAP_PASSWORD` | 是 | 初始管理员密码，8–128 位且同时包含字母和数字（首尾不能有空格） |
 
 完整变量列表(监听地址、限流、OpenTelemetry 等)见[文档站 · 快速开始](https://inwinter04.github.io/Omniflux/deployment/configuration)。
+
+Kubernetes 部署入口见[文档站 · Kubernetes Helm 部署](https://inwinter04.github.io/Omniflux/deployment/kubernetes)。
 
 ### 3. 启动服务
 

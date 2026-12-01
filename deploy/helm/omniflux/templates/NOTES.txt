@@ -1,0 +1,16 @@
+Omniflux has been deployed as "{{ include "omniflux.fullname" . }}".
+
+1. Confirm the Pod becomes Ready:
+   kubectl get pods -l app.kubernetes.io/name={{ include "omniflux.name" . }},app.kubernetes.io/instance={{ .Release.Name }}
+
+2. Verify required secrets and external PostgreSQL/Redis are configured before rollout.
+
+3. Access the service inside the cluster:
+   kubectl port-forward svc/{{ include "omniflux.fullname" . }} 8080:{{ .Values.service.port }}
+
+{{- if .Values.ingress.enabled }}
+4. Ingress hosts:
+  {{- range .Values.ingress.hosts }}
+   - {{ .host }}
+  {{- end }}
+{{- end }}

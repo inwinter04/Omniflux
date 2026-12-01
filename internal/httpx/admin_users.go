@@ -23,6 +23,10 @@ var assignableRoles = map[string]bool{
 type userResponse struct {
 	ID                  string  `json:"id"`
 	Email               string  `json:"email"`
+	DisplayName         string  `json:"display_name"`
+	GivenName           string  `json:"given_name"`
+	FamilyName          string  `json:"family_name"`
+	SCIMManaged         bool    `json:"scim_managed"`
 	Role                string  `json:"role"`
 	PermissionGroupID   *string `json:"permission_group_id"`
 	PermissionGroupName *string `json:"permission_group_name"`
@@ -84,7 +88,7 @@ func (d ServerDeps) Users(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows, err := d.Pool.Query(r.Context(), `
-		SELECT u.id, u.email, u.role, u.permission_group_id, pg.name,
+		SELECT u.id, u.email, u.display_name, u.given_name, u.family_name, u.scim_managed, u.role, u.permission_group_id, pg.name,
 		       (SELECT count(*) FROM user_permission_overrides o WHERE o.user_id = u.id) AS override_count,
 		       u.status, u.last_login_at, u.created_at
 		FROM users u
@@ -104,7 +108,7 @@ func (d ServerDeps) Users(w http.ResponseWriter, r *http.Request) {
 		var groupID uuid.NullUUID
 		var groupName *string
 		var lastLoginSrc, createdSrc any
-		if err := rows.Scan(&id, &item.Email, &item.Role, &groupID, &groupName, &item.OverrideCount, &item.Status, &lastLoginSrc, &createdSrc); err != nil {
+		if err := rows.Scan(&id, &item.Email, &item.DisplayName, &item.GivenName, &item.FamilyName, &item.SCIMManaged, &item.Role, &groupID, &groupName, &item.OverrideCount, &item.Status, &lastLoginSrc, &createdSrc); err != nil {
 			adminError(w, http.StatusInternalServerError, "USER_LIST_FAILED", "failed-to-query-users", nil)
 			return
 		}

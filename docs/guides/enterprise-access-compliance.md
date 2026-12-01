@@ -12,6 +12,28 @@ https://你的域名/api/v1/auth/oidc/{provider_id}/callback
 
 角色映射的每行格式为 `外部角色=系统角色`。目标角色仅支持 `pending`、`viewer`、`developer`、`project_admin`、`org_admin`，不能映射为 `platform_admin` 或 `org_owner`。未匹配时使用默认角色。自动建号只创建当前提供方所属组织的用户；既有邮箱仅在同一组织内绑定。禁用或锁定用户不能通过 SSO 登录，标准登出会立即撤销服务端会话。
 
+## SAML 单点登录
+
+在「系统设置 → SAML 单点登录」新增组织级 SP 配置。可以直接填写 IdP Entity ID、SSO URL 与签名证书，也可以粘贴 IdP 元数据；管理接口 `PUT /api/v1/system/saml-providers/{id}/metadata` 通过 `idp_metadata_xml` 字段提交 XML 并重新解析这三项。需要在 IdP 注册的地址如下：
+
+```text
+ACS: https://你的域名/api/v1/auth/saml/{provider_id}/callback
+SP Entity ID: 管理接口返回的 sp_entity_id
+SP Metadata: https://你的域名/api/v1/auth/saml/{provider_id}/metadata
+```
+
+登录使用 HTTP Redirect 绑定发送签名 `AuthnRequest`，回调使用 HTTP POST 绑定。服务端校验 Response 或 Assertion 的 XML 签名、单一 Assertion、Issuer、Conditions、Audience、InResponseTo 和浏览器绑定状态，并记录 Assertion ID 阻止重放。回调 Cookie 在 HTTPS（含可信代理 `X-Forwarded-Proto=https`）下使用 `SameSite=None; Secure`；生产环境必须启用 HTTPS。角色属性与角色映射沿用 OIDC 规则，不能映射为 `platform_admin` 或 `org_owner`。
+
+## SCIM 用户同步
+
+组织管理员（具备 `user:manage`）在「系统设置 → SCIM 用户同步」生成 Bearer Token；明文只在生成响应出现一次，服务端只保存 SHA-256 哈希。重新生成立即吊销旧令牌。IdP 侧基础地址为：
+
+```text
+https://你的域名/api/v1/scim/v2
+```
+
+当前支持 `ServiceProviderConfig`、`ResourceTypes`、`Schemas`、Users 的创建/查询/PATCH/PUT，`DELETE /Users/{id}` 表示停用；Groups 只返回空集合，本期不同步用户组。`userName` 是全局唯一邮箱，`externalId` 按组织唯一保存，`active=false` 会立即撤销会话。已有同邮箱用户会被接管为 SCIM 管理；邮箱属于其他组织时返回 `409` 与 `scimType=uniqueness`。变更写入 `actor_type=system` 审计事件。SCIM 请求体沿用管理面 1 MiB 上限；本期没有额外限流中间件，请依赖网关或反向代理限流。
+
 ## API Key IP 与并发治理
 
 创建或编辑 API Key 时可配置：

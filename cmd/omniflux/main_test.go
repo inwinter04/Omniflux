@@ -3,11 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,5 +122,57 @@ func TestRunWithContextStartsHTTPWithoutAlertStartupBlocking(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("runWithContext did not shut down after cancellation")
+	}
+}
+func TestRunMasterKeyWrapVault(t *testing.T) {
+	dataKey := bytes.Repeat([]byte{0x51}, 32)
+	innerCiphertext := "vault:v1:wrapped"
+	outerCiphertext := base64.StdEncoding.EncodeToString([]byte(innerCiphertext))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/transit/encrypt/omniflux-master" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		var request struct {
+			Plaintext string `json:"plaintext"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		plaintext, err := base64.StdEncoding.DecodeString(request.Plaintext)
+		if err != nil {
+			t.Errorf("decode plaintext: %v", err)
+		}
+		if len(plaintext) != 32 {
+			t.Errorf("plaintext length = %d, want 32", len(plaintext))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]string{"ciphertext": innerCiphertext},
+		})
+	}))
+	defer server.Close()
+
+	t.Setenv("OMNIFLUX_MASTER_KEY_PROVIDER", "vault_transit")
+	t.Setenv("OMNIFLUX_VAULT_ADDR", server.URL)
+	t.Setenv("OMNIFLUX_TRANSIT_KEY_NAME", "omniflux-master")
+	t.Setenv("OMNIFLUX_VAULT_TOKEN", "root")
+
+	var stdout bytes.Buffer
+	if err := runMasterKeyWrap(context.Background(), nil, &stdout); err != nil {
+		t.Fatal(err)
+	}
+	want := "OMNIFLUX_MASTER_KEY_CIPHERTEXT=" + outerCiphertext + "\n"
+	if stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+	if strings.Contains(stdout.String(), string(dataKey)) {
+		t.Fatal("stdout must not contain plaintext data key")
+	}
+}
+
+func TestRunMasterKeyWrapRejectsArguments(t *testing.T) {
+	var stdout bytes.Buffer
+	err := runMasterKeyWrap(context.Background(), []string{"--help"}, &stdout)
+	if err == nil || stdout.Len() != 0 {
+		t.Fatalf("err = %v, stdout = %q, want validation failure with empty stdout", err, stdout.String())
 	}
 }

@@ -7,7 +7,14 @@ Omniflux 遵循标准的 12-Factor 原则，所有运行时行为均由系统环
 | 变量名 | 必填 | 默认值 | 作用详细说明 |
 | :--- | :---: | :--- | :--- |
 | `OMNIFLUX_DATABASE_URL` | **是** | - | PostgreSQL 数据库标准连接字符串，例如 `postgres://user:pass@127.0.0.1:5432/omniflux?sslmode=disable` |
-| `OMNIFLUX_MASTER_KEY` | **是** | - | **高保密安全项**：Base64 编码的 32 字节（256 位）AES 密钥，用于对称加密落库的 Provider 凭据 |
+| `OMNIFLUX_MASTER_KEY` | **是**（provider 为 `static` 或默认时） | - | **高保密安全项**：Base64 编码的 32 字节（256 位）AES 密钥，用于对称加密落库的 Provider 凭据 |
+| `OMNIFLUX_MASTER_KEY_PROVIDER` | 否 | `static` | 主密钥托管方式：`static`、`vault_transit` 或 `aws_kms`；除 `static` 外的值必须完整配置外部 KMS |
+| `OMNIFLUX_MASTER_KEY_CIPHERTEXT` | **是**（外部 provider） | - | 外部 provider 返回的密文，统一 Base64 编码；明文数据密钥只存在于进程内存 |
+| `OMNIFLUX_VAULT_ADDR` | **是**（`vault_transit`） | - | HashiCorp Vault 服务地址，例如 `https://vault.internal:8200` |
+| `OMNIFLUX_VAULT_TOKEN` | 二选一（`vault_transit`） | - | Vault 请求令牌；不能与 `OMNIFLUX_VAULT_TOKEN_ENV` 同时设置 |
+| `OMNIFLUX_VAULT_TOKEN_ENV` | 二选一（`vault_transit`） | - | 存放 Vault 令牌的环境变量名；该名称对应的环境变量不能为空 |
+| `OMNIFLUX_TRANSIT_KEY_NAME` | **是**（`vault_transit`） | - | Vault Transit key 名称，用于 decrypt 和 wrap |
+| `OMNIFLUX_AWS_KMS_KEY_ID` | 否（启动）；**是**（wrap） | - | AWS KMS key ID、key ARN、alias name 或 alias ARN；凭据和区域走 AWS SDK 默认链 |
 | `OMNIFLUX_API_KEY_PEPPER` | **是** | - | **高保密安全项**：用于加盐哈希 API Key 的随机字符串，**长度必须至少达到 32 字符** |
 | `OMNIFLUX_BOOTSTRAP_EMAIL` | **是** | - | 首次空数据库初始化时的初始管理员登录邮箱 |
 | `OMNIFLUX_BOOTSTRAP_PASSWORD`| **是** | - | 初始管理员登录密码，**8–128 位且同时包含字母和数字（首尾不能有空格）** |
@@ -38,6 +45,46 @@ HTTP Root Span 名称为 `omniflux.http`，上游候选尝试为 `omniflux.upstr
 
 收到停机信号后，`/readyz` 立即摘流，已建立请求在 `OMNIFLUX_SHUTDOWN_DRAIN_SECONDS` 窗口内继续传输。超时未完成的长流会被取消并完成 interrupted 用量与预算定稿，最后刷新内存中的 Trace。
 
+
+## 外部 KMS 托管主密钥
+
+`OMNIFLUX_MASTER_KEY_PROVIDER` 默认为 `static`，此路径继续直接读取 Base64 的 `OMNIFLUX_MASTER_KEY`，行为保持不变。选择 `vault_transit` 或 `aws_kms` 后，服务启动时用外部 KMS 解出 32 字节数据密钥；该密钥只在内存中使用，配置、数据库和日志都不保存明文。配置缺失、Base64 非法、KMS 调用失败或解密结果不是 32 字节时直接退出，不会回退到 static。
+
+### Vault Transit 示例
+
+```bash
+OMNIFLUX_MASTER_KEY_PROVIDER=vault_transit
+OMNIFLUX_VAULT_ADDR=https://vault.internal:8200
+OMNIFLUX_VAULT_TOKEN_ENV=OMNIFLUX_VAULT_TRANSIT_TOKEN
+OMNIFLUX_TRANSIT_KEY_NAME=omniflux-master
+OMNIFLUX_MASTER_KEY_CIPHERTEXT=<Base64>
+```
+
+也可以直接设置 `OMNIFLUX_VAULT_TOKEN`，但不能与 `OMNIFLUX_VAULT_TOKEN_ENV` 同时使用。生成密文时执行：
+
+```bash
+omniflux master-key wrap
+```
+
+命令只向 stdout 输出一行 `OMNIFLUX_MASTER_KEY_CIPHERTEXT=<Base64>`。Vault Transit 返回的 `vault:v1:...` 字符串会整体再做一次 Base64；因此环境变量中的值是 Base64（Base64/Transit 密文字符串）的双层编码。
+
+### AWS KMS 示例
+
+```bash
+OMNIFLUX_MASTER_KEY_PROVIDER=aws_kms
+OMNIFLUX_AWS_KMS_KEY_ID=alias/omniflux-master
+OMNIFLUX_MASTER_KEY_CIPHERTEXT=<Base64>
+```
+
+启动时 `OMNIFLUX_AWS_KMS_KEY_ID` 可省略；若设置，会作为 `DecryptInput.KeyId` 传给 AWS。AWS 访问凭据、区域和 IAM 会话都由 AWS SDK 默认链解析。生成数据密钥时必须设置 key ID，然后执行 `omniflux master-key wrap`；`GenerateDataKey` 的 `CiphertextBlob` 会 Base64 输出。
+
+### 轮换与恢复
+
+::: danger 密钥轮换安全须知
+数据密钥一旦更换，数据库中所有用旧数据密钥加密的 Provider 凭据、代理地址、SMTP 密码和告警 Secret 将永久无法解密。轮换前必须保留旧 `OMNIFLUX_MASTER_KEY_CIPHERTEXT`、旧 static 主密钥，以及 Vault Transit key / AWS KMS key 的可用版本和备份；先在隔离环境验证恢复流程，再变更生产。所有副本必须共享同一密文、PostgreSQL 和 Redis。
+:::
+
+GCP KMS 与 Azure Key Vault 本期不支持，仅作为后续方向。
 ## 生产安全密钥生成指南
 
 在生产环境中，严禁使用弱口令或演示用字符串。可通过系统原生终端命令生成强随机密钥：
@@ -61,7 +108,7 @@ openssl rand -hex 24
 ```
 
 ::: danger 灾难恢复与密钥保管须知
-`OMNIFLUX_MASTER_KEY` 是解密数据库中所有 Provider 凭据的唯一钥匙！一旦丢失，数据库中保存的所有外部 API 密钥将永久无法解密。请务必妥善保存在安全的密钥管理系统（如 HashiCorp Vault、AWS KMS 等）中。
+`OMNIFLUX_MASTER_KEY` 是 static 模式解密数据库中所有 Provider 凭据的唯一钥匙！一旦丢失，数据库中保存的所有外部 API 密钥将永久无法解密。外部 KMS 模式也必须按上文保留旧密文和密钥材料。请务必妥善保存在安全的密钥管理系统（如 HashiCorp Vault、AWS KMS 等）中。
 :::
 
 ## 初始管理员启动守卫逻辑

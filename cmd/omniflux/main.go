@@ -39,6 +39,7 @@ Usage:
   omniflux reset-password      Reset a user password
     --email <email>            Target user email
     --password <new-password>  New password, at least 16 characters
+  omniflux master-key wrap     Generate and print an external master-key ciphertext
   omniflux help                Show this help
 `
 
@@ -48,6 +49,17 @@ func main() {
 		case "reset-password":
 			if err := runPasswordReset(os.Args[2:]); err != nil {
 				slog.Error("reset-password failed", "error", err)
+				os.Exit(1)
+			}
+			return
+		case "master-key":
+			if len(os.Args) < 3 || os.Args[2] != "wrap" {
+				slog.Error("master-key command must be wrap")
+				fmt.Print(usage)
+				os.Exit(1)
+			}
+			if err := runMasterKeyWrap(context.Background(), os.Args[3:], os.Stdout); err != nil {
+				slog.Error("master-key wrap failed", "error", err)
 				os.Exit(1)
 			}
 			return
@@ -71,7 +83,7 @@ func run() error {
 }
 
 func runWithContext(parent context.Context) error {
-	cfg, err := config.Load()
+	cfg, err := config.Load(parent)
 	if err != nil {
 		return err
 	}

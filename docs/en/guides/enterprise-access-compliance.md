@@ -12,6 +12,28 @@ The login flow uses Discovery, PKCE S256, one-time `state`, `nonce`, and JWKS si
 
 Use one `external-role=system-role` mapping per line. Targets are restricted to `pending`, `viewer`, `developer`, `project_admin`, and `org_admin`; `platform_admin` and `org_owner` are never accepted. Unmatched claims use the default role. Auto-provisioning creates users only in the provider's organization, and existing emails are linked only within that organization. Disabled or locked users cannot sign in through SSO. Standard logout immediately revokes the server-side session.
 
+## SAML single sign-on
+
+Configure an organization-level SP under **System Settings → SAML single sign-on**. Enter the IdP Entity ID, SSO URL, and signing certificate, or paste IdP metadata. `PUT /api/v1/system/saml-providers/{id}/metadata` submits XML in the `idp_metadata_xml` field and re-parses those three values. Register the following values with the IdP:
+
+```text
+ACS: https://your-domain/api/v1/auth/saml/{provider_id}/callback
+SP Entity ID: sp_entity_id returned by the management API
+SP Metadata: https://your-domain/api/v1/auth/saml/{provider_id}/metadata
+```
+
+Login sends a signed `AuthnRequest` with HTTP Redirect binding; the callback uses HTTP POST binding. Omniflux validates the XML signature on the Response or Assertion, the single Assertion, Issuer, Conditions, Audience, InResponseTo, browser-bound state, and Assertion ID replay protection. The callback browser cookie uses `SameSite=None; Secure` over HTTPS (including a trusted proxy with `X-Forwarded-Proto=https`). Production deployments must use HTTPS. Role attributes and mappings follow the OIDC rules and cannot map to `platform_admin` or `org_owner`.
+
+## SCIM user synchronization
+
+An organization administrator with `user:manage` generates a Bearer token under **System Settings → SCIM user synchronization**. The plaintext token appears only once in the creation response; Omniflux stores only its SHA-256 hash. Regenerating immediately revokes the old token. The IdP base URL is:
+
+```text
+https://your-domain/api/v1/scim/v2
+```
+
+This release supports `ServiceProviderConfig`, `ResourceTypes`, `Schemas`, and User create/read/PATCH/PUT. `DELETE /Users/{id}` deactivates the user. Groups returns an empty collection; group synchronization is out of scope. `userName` is a globally unique email, `externalId` is unique within the organization, and `active=false` immediately revokes sessions. An existing email is taken over as SCIM-managed; an email owned by another organization returns `409` with `scimType=uniqueness`. Changes are audited with `actor_type=system`. SCIM bodies use the 1 MiB management limit; this release adds no extra rate-limit middleware, so enforce limits at your gateway or reverse proxy.
+
 ## API Key IP and concurrency governance
 
 API Key creation and governance support:

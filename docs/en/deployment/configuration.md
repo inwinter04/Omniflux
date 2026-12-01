@@ -7,7 +7,14 @@ Omniflux follows 12-Factor principles, configuring all runtime behavior through 
 | Variable | Required | Default | Description |
 | :--- | :---: | :--- | :--- |
 | `OMNIFLUX_DATABASE_URL` | **Yes** | - | PostgreSQL connection URL (e.g. `postgres://user:pass@host:5432/omniflux?sslmode=require`) |
-| `OMNIFLUX_MASTER_KEY` | **Yes** | - | **Critical Secret**: Base64-encoded 32-byte (256-bit) AES key for encrypting stored credentials |
+| `OMNIFLUX_MASTER_KEY` | **Yes** when provider is `static` or default | - | **Critical Secret**: Base64-encoded 32-byte (256-bit) AES key for encrypting stored credentials |
+| `OMNIFLUX_MASTER_KEY_PROVIDER` | No | `static` | Master-key provider: `static`, `vault_transit`, or `aws_kms`; non-static values require complete external KMS configuration |
+| `OMNIFLUX_MASTER_KEY_CIPHERTEXT` | **Yes** for external providers | - | Provider ciphertext, always Base64-encoded; the plaintext data key exists only in process memory |
+| `OMNIFLUX_VAULT_ADDR` | **Yes** for `vault_transit` | - | HashiCorp Vault address, such as `https://vault.internal:8200` |
+| `OMNIFLUX_VAULT_TOKEN` | Choose one for `vault_transit` | - | Vault request token; cannot be combined with `OMNIFLUX_VAULT_TOKEN_ENV` |
+| `OMNIFLUX_VAULT_TOKEN_ENV` | Choose one for `vault_transit` | - | Name of the environment variable that holds the Vault token; that variable must not be empty |
+| `OMNIFLUX_TRANSIT_KEY_NAME` | **Yes** for `vault_transit` | - | Vault Transit key name used for decrypt and wrap |
+| `OMNIFLUX_AWS_KMS_KEY_ID` | No at startup; **Yes** for wrap | - | AWS KMS key ID, key ARN, alias name, or alias ARN; credentials and region use the AWS SDK default chain |
 | `OMNIFLUX_API_KEY_PEPPER` | **Yes** | - | **Critical Secret**: Secret salt pepper for API key hashing (**min 32 characters**) |
 | `OMNIFLUX_BOOTSTRAP_EMAIL` | **Yes** | - | Initial Platform Admin email on empty database initialization |
 | `OMNIFLUX_BOOTSTRAP_PASSWORD`| **Yes** | - | Initial Platform Admin password (**8–128 characters containing both letters and numbers, no leading/trailing spaces**) |
@@ -38,6 +45,46 @@ The HTTP root span is `omniflux.http`; each upstream candidate attempt is `omnif
 
 On a shutdown signal, `/readyz` immediately stops advertising readiness while established requests continue for up to `OMNIFLUX_SHUTDOWN_DRAIN_SECONDS`. Longer streams are then cancelled and finalized as interrupted, including usage and budget settlement, before buffered traces are flushed.
 
+
+## External KMS Master Key Hosting
+
+`OMNIFLUX_MASTER_KEY_PROVIDER` defaults to `static`. That path continues to read the Base64 `OMNIFLUX_MASTER_KEY` directly and keeps existing behavior unchanged. With `vault_transit` or `aws_kms`, startup decrypts a 32-byte data key through the external KMS; the key is used only in memory and is not written to configuration, the database, or logs. Missing configuration, invalid Base64, a failed KMS call, or a plaintext result that is not exactly 32 bytes exits startup without falling back to static mode.
+
+### Vault Transit Example
+
+```bash
+OMNIFLUX_MASTER_KEY_PROVIDER=vault_transit
+OMNIFLUX_VAULT_ADDR=https://vault.internal:8200
+OMNIFLUX_VAULT_TOKEN_ENV=OMNIFLUX_VAULT_TRANSIT_TOKEN
+OMNIFLUX_TRANSIT_KEY_NAME=omniflux-master
+OMNIFLUX_MASTER_KEY_CIPHERTEXT=<Base64>
+```
+
+Alternatively, set `OMNIFLUX_VAULT_TOKEN` directly, but do not set both token variables at the same time. Generate the ciphertext with:
+
+```bash
+omniflux master-key wrap
+```
+
+The command writes only `OMNIFLUX_MASTER_KEY_CIPHERTEXT=<Base64>` to stdout. Vault Transit returns a `vault:v1:...` string, and Omniflux Base64-encodes that complete string; therefore the environment value uses double encoding.
+
+### AWS KMS Example
+
+```bash
+OMNIFLUX_MASTER_KEY_PROVIDER=aws_kms
+OMNIFLUX_AWS_KMS_KEY_ID=alias/omniflux-master
+OMNIFLUX_MASTER_KEY_CIPHERTEXT=<Base64>
+```
+
+`OMNIFLUX_AWS_KMS_KEY_ID` is optional at startup; when present it is passed as `DecryptInput.KeyId`. Credentials, region, and IAM sessions are resolved by the AWS SDK default chain. For generation, set the key ID and run `omniflux master-key wrap`; the `GenerateDataKey` `CiphertextBlob` is Base64-encoded to stdout.
+
+### Rotation and Recovery
+
+::: danger Key Rotation Safety
+Changing the data key makes all provider credentials, proxy addresses, SMTP passwords, and alert secrets previously encrypted with the old data key permanently undecryptable. Before rotation, retain the old `OMNIFLUX_MASTER_KEY_CIPHERTEXT`, the old static master key, and usable versions/backups of the Vault Transit key or AWS KMS key. Validate recovery in an isolated environment before changing production. Every replica must share the same ciphertext, PostgreSQL, and Redis.
+:::
+
+GCP KMS and Azure Key Vault are not supported in this release; both are future directions.
 ## Secret Generation Examples
 
 Generate cryptographically secure secrets in your terminal:
@@ -61,7 +108,7 @@ openssl rand -hex 24
 ```
 
 ::: danger Security Warning
-`OMNIFLUX_MASTER_KEY` is required to decrypt stored upstream credentials. If lost, existing provider accounts cannot be recovered. Back up this key in a secure vault (e.g. AWS Secrets Manager, HashiCorp Vault).
+`OMNIFLUX_MASTER_KEY` is required in static mode to decrypt stored upstream credentials. If lost, existing provider accounts cannot be recovered. External KMS mode must also retain the old ciphertext and key material as described above. Back up this key in a secure vault (e.g. AWS Secrets Manager, HashiCorp Vault).
 :::
 
 ## Bootstrap Safeguard

@@ -1,0 +1,132 @@
+# 应用副本与镜像。tag 为空时使用 Chart 的 appVersion。
+replicaCount: 1
+revisionHistoryLimit: 10
+rollingUpdate:
+  maxUnavailable: 0
+  maxSurge: 1
+terminationGracePeriodSeconds: 35
+
+image:
+  repository: omniflux
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  automountServiceAccountToken: false
+
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+
+# 这里的键必须是 OMNIFLUX_ 环境变量名，只允许非敏感配置。
+# 敏感配置必须放在 secret.data 或外部 Secret 中。
+config:
+  OMNIFLUX_ENV: production
+  OMNIFLUX_HTTP_ADDR: 0.0.0.0:8080
+  OMNIFLUX_BOOTSTRAP_EMAIL: ""
+  OMNIFLUX_RATE_LIMIT_PER_MIN: "60"
+  OMNIFLUX_SHUTDOWN_DRAIN_SECONDS: "30"
+  OMNIFLUX_BUDGET_FAIL_OPEN: "false"
+  OTEL_SERVICE_NAME: omniflux
+
+# Chart 在 existingSecret 为空时生成 Secret；data 中空字符串不会渲染对应键。
+secret:
+  existingSecret: ""
+  data:
+    OMNIFLUX_DATABASE_URL: ""
+    OMNIFLUX_REDIS_ADDR: ""
+    OMNIFLUX_MASTER_KEY: ""
+    OMNIFLUX_MASTER_KEY_PROVIDER: static
+    OMNIFLUX_MASTER_KEY_CIPHERTEXT: ""
+    OMNIFLUX_VAULT_ADDR: ""
+    OMNIFLUX_VAULT_TOKEN: ""
+    OMNIFLUX_VAULT_TOKEN_ENV: ""
+    OMNIFLUX_TRANSIT_KEY_NAME: ""
+    OMNIFLUX_AWS_KMS_KEY_ID: ""
+    OMNIFLUX_API_KEY_PEPPER: ""
+    OMNIFLUX_BOOTSTRAP_PASSWORD: ""
+    AWS_ACCESS_KEY_ID: ""
+    AWS_SECRET_ACCESS_KEY: ""
+    AWS_SESSION_TOKEN: ""
+  # 引用已有 Secret 时可改等号后的键名；等号前是容器环境变量名。
+  keys:
+    OMNIFLUX_DATABASE_URL: OMNIFLUX_DATABASE_URL
+    OMNIFLUX_REDIS_ADDR: OMNIFLUX_REDIS_ADDR
+    OMNIFLUX_MASTER_KEY: OMNIFLUX_MASTER_KEY
+    OMNIFLUX_MASTER_KEY_PROVIDER: OMNIFLUX_MASTER_KEY_PROVIDER
+    OMNIFLUX_MASTER_KEY_CIPHERTEXT: OMNIFLUX_MASTER_KEY_CIPHERTEXT
+    OMNIFLUX_VAULT_ADDR: OMNIFLUX_VAULT_ADDR
+    OMNIFLUX_VAULT_TOKEN: OMNIFLUX_VAULT_TOKEN
+    OMNIFLUX_VAULT_TOKEN_ENV: OMNIFLUX_VAULT_TOKEN_ENV
+    OMNIFLUX_TRANSIT_KEY_NAME: OMNIFLUX_TRANSIT_KEY_NAME
+    OMNIFLUX_AWS_KMS_KEY_ID: OMNIFLUX_AWS_KMS_KEY_ID
+    OMNIFLUX_API_KEY_PEPPER: OMNIFLUX_API_KEY_PEPPER
+    OMNIFLUX_BOOTSTRAP_PASSWORD: OMNIFLUX_BOOTSTRAP_PASSWORD
+    AWS_ACCESS_KEY_ID: AWS_ACCESS_KEY_ID
+    AWS_SECRET_ACCESS_KEY: AWS_SECRET_ACCESS_KEY
+    AWS_SESSION_TOKEN: AWS_SESSION_TOKEN
+
+probes:
+  readiness:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    successThreshold: 1
+    failureThreshold: 6
+  liveness:
+    initialDelaySeconds: 10
+    periodSeconds: 15
+    timeoutSeconds: 3
+    successThreshold: 1
+    failureThreshold: 6
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+podAnnotations: {}
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: omniflux.example.com
+      path: /
+      pathType: Prefix
+  tls: []
+
+pdb:
+  enabled: false
+  minAvailable: 1
+  maxUnavailable: null
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 80
+
+serviceMonitor:
+  enabled: false
+  additionalLabels: {}
+  path: /metrics
+  interval: 30s
+  scrapeTimeout: 10s

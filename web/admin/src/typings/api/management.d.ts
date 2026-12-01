@@ -33,6 +33,8 @@ declare namespace Api {
       email_verification_required: boolean;
       gateway_base_url: string;
       expose_upstream_balance_to_clients: boolean;
+      scim_base_url: string;
+      scim_token_configured: boolean;
       updated_by: string | null;
       updated_at: string;
     }
@@ -809,6 +811,55 @@ declare namespace Api {
       organization_id: string;
     }
 
+    type SAMLRole = OIDCRole;
+
+    interface SAMLProvider {
+      id: string;
+      organization_id: string;
+      name: string;
+      idp_entity_id: string;
+      idp_sso_url: string;
+      idp_certificate: string;
+      has_idp_metadata: boolean;
+      enabled: boolean;
+      auto_provision: boolean;
+      default_role: SAMLRole;
+      role_attribute: string;
+      role_mapping: Record<string, SAMLRole>;
+      sp_entity_id: string;
+      acs_url: string;
+      sp_certificate: string;
+      created_at: string;
+      updated_at: string;
+    }
+
+    interface SAMLProviderParams {
+      name: string;
+      idp_entity_id?: string;
+      idp_sso_url?: string;
+      idp_certificate?: string;
+      idp_metadata_xml?: string;
+      enabled: boolean;
+      auto_provision: boolean;
+      default_role: SAMLRole;
+      role_attribute?: string;
+      role_mapping: Record<string, SAMLRole>;
+    }
+
+    interface PublicSAMLProvider {
+      id: string;
+      name: string;
+    }
+
+    interface SAMLProviderMetadata {
+      idp_metadata_xml: string;
+    }
+
+    interface SCIMTokenResult {
+      token: string;
+      created_at: string;
+    }
+
     interface CompliancePolicy {
       payload_capture_enabled: boolean;
       pii_redaction_enabled: boolean;
@@ -1465,6 +1516,10 @@ declare namespace Api {
       permission_group_id?: string | null;
       permission_group_name?: string | null;
       override_count?: number;
+      display_name?: string | null;
+      given_name?: string | null;
+      family_name?: string | null;
+      scim_managed?: boolean;
       status: string;
       last_login_at: string | null;
       created_at: string;

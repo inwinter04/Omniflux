@@ -1,0 +1,7 @@
+apiVersion: v2
+name: omniflux
+description: Omniflux is an AI service control plane for governance, routing, metering and observability.
+type: application
+version: 0.1.0
+appVersion: "latest"
+

@@ -1251,6 +1251,44 @@ export function fetchDeleteOIDCProvider(id: string) {
   return request({ url: `/system/oidc-providers/${id}`, method: 'delete' });
 }
 
+export function fetchPublicSAMLProviders() {
+  return request<Api.Management.PublicSAMLProvider[]>({ url: '/auth/saml-providers' });
+}
+
+export function fetchSAMLProviders() {
+  return request<Api.Management.SAMLProvider[]>({ url: '/system/saml-providers' });
+}
+
+export function fetchCreateSAMLProvider(params: Api.Management.SAMLProviderParams) {
+  return request<{ id: string }>({ url: '/system/saml-providers', method: 'post', data: params });
+}
+
+export function fetchUpdateSAMLProvider(id: string, params: Api.Management.SAMLProviderParams) {
+  return request({ url: `/system/saml-providers/${id}`, method: 'patch', data: params });
+}
+
+export function fetchDeleteSAMLProvider(id: string) {
+  return request({ url: `/system/saml-providers/${id}`, method: 'delete' });
+}
+
+export function fetchSAMLProviderMetadata(id: string) {
+  return request<Api.Management.SAMLProviderMetadata>({
+    url: `/system/saml-providers/${id}/metadata`
+  });
+}
+
+export function fetchUpdateSAMLProviderMetadata(id: string, params: Api.Management.SAMLProviderMetadata) {
+  return request({ url: `/system/saml-providers/${id}/metadata`, method: 'put', data: params });
+}
+
+export function fetchGenerateSCIMToken() {
+  return request<Api.Management.SCIMTokenResult>({ url: '/scim/tokens', method: 'post' });
+}
+
+export function fetchRevokeSCIMToken() {
+  return request({ url: '/scim/tokens', method: 'delete' });
+}
+
 export function fetchCompliancePolicy() {
   return request<Api.Management.CompliancePolicy>({ url: '/system/compliance-policy' });
 }

@@ -21,14 +21,16 @@ var registrationRoles = map[string]bool{
 }
 
 type systemSettingsResponse struct {
-	PublicRegistrationEnabled     bool    `json:"public_registration_enabled"`
-	RegistrationOrganizationID    *string `json:"registration_organization_id"`
-	RegistrationRole              string  `json:"registration_role"`
-	EmailVerificationRequired     bool    `json:"email_verification_required"`
-	GatewayBaseURL                string  `json:"gateway_base_url"`
-	ExposeUpstreamBalanceToClients bool   `json:"expose_upstream_balance_to_clients"`
-	UpdatedBy                     *string `json:"updated_by"`
-	UpdatedAt                     string  `json:"updated_at"`
+	PublicRegistrationEnabled      bool    `json:"public_registration_enabled"`
+	RegistrationOrganizationID     *string `json:"registration_organization_id"`
+	RegistrationRole               string  `json:"registration_role"`
+	EmailVerificationRequired      bool    `json:"email_verification_required"`
+	GatewayBaseURL                 string  `json:"gateway_base_url"`
+	ExposeUpstreamBalanceToClients bool    `json:"expose_upstream_balance_to_clients"`
+	UpdatedBy                      *string `json:"updated_by"`
+	UpdatedAt                      string  `json:"updated_at"`
+	SCIMBaseURL                    string  `json:"scim_base_url"`
+	SCIMTokenConfigured            bool    `json:"scim_token_configured"`
 }
 
 type updateSystemSettingsRequest struct {
@@ -70,7 +72,15 @@ func (d ServerDeps) SystemSettings(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusInternalServerError, "SYSTEM_SETTINGS_READ_FAILED", "failed-to-query-system-settings", nil)
 		return
 	}
-	adminOK(w, newSystemSettingsResponse(settings))
+	scimConfigured, scimErr := d.scimConfigured(r.Context(), principal.OrganizationID)
+	if scimErr != nil {
+		adminError(w, http.StatusInternalServerError, "SYSTEM_SETTINGS_READ_FAILED", "failed-to-query-system-settings", nil)
+		return
+	}
+	response := newSystemSettingsResponse(settings)
+	response.SCIMBaseURL = scimBaseURL(r)
+	response.SCIMTokenConfigured = scimConfigured
+	adminOK(w, response)
 }
 
 // UpdateSystemSettings 修改平台级系统配置;仅平台管理员可访问。
@@ -190,7 +200,15 @@ func (d ServerDeps) UpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		adminError(w, http.StatusInternalServerError, "SYSTEM_SETTINGS_READ_FAILED", "failed-to-query-system-settings", nil)
 		return
 	}
-	adminOK(w, newSystemSettingsResponse(updated))
+	scimConfigured, scimErr := d.scimConfigured(r.Context(), principal.OrganizationID)
+	if scimErr != nil {
+		adminError(w, http.StatusInternalServerError, "SYSTEM_SETTINGS_READ_FAILED", "failed-to-query-system-settings", nil)
+		return
+	}
+	response := newSystemSettingsResponse(updated)
+	response.SCIMBaseURL = scimBaseURL(r)
+	response.SCIMTokenConfigured = scimConfigured
+	adminOK(w, response)
 }
 
 // GatewayInfo 返回客户端接入向导所需的统一网关公开地址;所有已登录用户均可读取。
@@ -240,6 +258,12 @@ func (d ServerDeps) RegistrationOptions(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	adminOK(w, map[string]bool{"enabled": enabled, "email_verification_required": emailVerificationRequired})
+}
+
+func (d ServerDeps) scimConfigured(ctx context.Context, organizationID uuid.UUID) (bool, error) {
+	var count int
+	err := d.Pool.QueryRow(ctx, `SELECT count(*) FROM scim_tokens WHERE organization_id=$1 AND revoked_at IS NULL`, organizationID).Scan(&count)
+	return count > 0, err
 }
 
 func (d ServerDeps) readSystemSettings(ctx context.Context) (systemSettingsRecord, error) {

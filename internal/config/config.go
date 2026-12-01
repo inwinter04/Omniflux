@@ -1,7 +1,7 @@
 package config
 
 import (
-	"encoding/base64"
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/inwinter04/omniflux/internal/auth"
+	"github.com/inwinter04/omniflux/internal/kms"
 )
 
 type Config struct {
@@ -30,7 +31,7 @@ type Config struct {
 	TrustedProxies       []netip.Prefix
 }
 
-func Load() (Config, error) {
+func Load(ctx context.Context) (Config, error) {
 	c := Config{
 		Env:                  getenv("OMNIFLUX_ENV", "development"),
 		HTTPAddr:             getenv("OMNIFLUX_HTTP_ADDR", "127.0.0.1:8080"),
@@ -47,12 +48,9 @@ func Load() (Config, error) {
 		BudgetFailOpen:       getenvBool("OMNIFLUX_BUDGET_FAIL_OPEN", false),
 		TrustedProxies:       nil,
 	}
-	masterKey, err := base64.StdEncoding.DecodeString(os.Getenv("OMNIFLUX_MASTER_KEY"))
+	masterKey, err := kms.ResolveFromEnv(ctx)
 	if err != nil {
-		return c, fmt.Errorf("decode OMNIFLUX_MASTER_KEY: %w", err)
-	}
-	if len(masterKey) != 32 {
-		return c, errors.New("OMNIFLUX_MASTER_KEY must decode to exactly 32 bytes")
+		return c, err
 	}
 	c.MasterKey = masterKey
 	if c.DatabaseURL == "" {

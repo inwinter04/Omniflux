@@ -25,6 +25,8 @@ import {
 } from '@/service/api';
 import { $t } from '@/locales';
 import OIDCSettingsPanel from './modules/oidc-settings-panel.vue';
+import SAMLSettingsPanel from './modules/saml-settings-panel.vue';
+import SCIMSettingsPanel from './modules/scim-settings-panel.vue';
 import ComplianceSettingsPanel from './modules/compliance-settings-panel.vue';
 import GuardrailSettingsPanel from './modules/guardrail-settings-panel.vue';
 import { usePermission } from '@/hooks/common/permission';
@@ -79,6 +81,7 @@ const encryptionOptions = computed(() => [
 
 const { has } = usePermission();
 const canManageAlerts = computed(() => has('org:manage'));
+const canManageEnterprise = computed(() => has('org:manage'));
 
 const alertRules = reactive<Api.Management.AlertRules>({
   budget_soft_enabled: true,
@@ -234,6 +237,8 @@ const settings = reactive<Api.Management.SystemSettings>({
   email_verification_required: false,
   gateway_base_url: '',
   expose_upstream_balance_to_clients: false,
+  scim_base_url: '',
+  scim_token_configured: false,
   updated_by: null,
   updated_at: ''
 });
@@ -965,6 +970,8 @@ onMounted(loadSettings);
         <NTabPane name="enterprise" :tab="$t('business.settings-tab-enterprise')">
           <NSpace vertical :size="16">
             <OIDCSettingsPanel />
+            <SAMLSettingsPanel v-if="canManageEnterprise" />
+            <SCIMSettingsPanel v-if="canManageEnterprise" />
             <ComplianceSettingsPanel />
           </NSpace>
         </NTabPane>

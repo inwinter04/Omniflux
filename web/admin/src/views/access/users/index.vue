@@ -268,6 +268,13 @@ function handleRowMoreAction(key: string | number, row: Api.Management.User) {
 
 const columns = computed<DataTableColumns<Api.Management.User>>(() => [
   { title: $t('business.email'), key: 'email', ellipsis: { tooltip: true }, width: 200 },
+  { title: $t('business.samlScim.user-display-name'), key: 'display_name', width: 150, ellipsis: { tooltip: true }, render: row => row.display_name || '-' },
+  {
+    title: $t('business.samlScim.user-scim-managed'),
+    key: 'scim_managed',
+    width: 110,
+    render: row => h(NTag, { size: 'small', round: true, bordered: false, type: row.scim_managed ? 'info' : 'default' }, { default: () => $t(row.scim_managed ? 'business.samlScim.user-scim-managed-yes' : 'business.samlScim.user-scim-managed-no') })
+  },
   {
     title: $t('business.identity-preset-or-group'),
     key: 'role',
@@ -728,7 +735,7 @@ onMounted(async () => {
           <NButton v-if="canManage" type="primary" @click="openCreate">{{ $t('business.create-user') }}</NButton>
         </NSpace>
       </template>
-      <NDataTable :columns="columns" :data="list" :loading="loading" :bordered="false" :scroll-x="1130" />
+      <NDataTable :columns="columns" :data="list" :loading="loading" :bordered="false" :scroll-x="1390" />
     </NCard>
 
     <NModal v-model:show="showCreate" preset="card" :title="$t('business.create-user')" class="w-560px">
@@ -884,6 +891,10 @@ onMounted(async () => {
       <NDrawerContent :title="$t('business.userDetail')" closable>
         <NDescriptions v-if="detailUser" :column="1" bordered size="small" label-placement="left">
           <NDescriptionsItem :label="$t('business.email')">{{ detailUser.email }}</NDescriptionsItem>
+          <NDescriptionsItem :label="$t('business.samlScim.user-display-name')">{{ detailUser.display_name || '-' }}</NDescriptionsItem>
+          <NDescriptionsItem :label="$t('business.samlScim.user-scim-managed')">
+            {{ detailUser.scim_managed ? $t('business.samlScim.user-scim-managed-yes') : $t('business.samlScim.user-scim-managed-no') }}
+          </NDescriptionsItem>
           <NDescriptionsItem :label="$t('business.identity-preset-or-group')">
             {{ detailUser.permission_group_name || roleText[detailUser.role] || detailUser.role }}
           </NDescriptionsItem>

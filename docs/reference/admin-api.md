@@ -102,8 +102,29 @@
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /api/v1/system/settings` | 查询公开注册、统一网关访问地址与客户端额度透出配置(仅平台管理员) |
+| `GET /api/v1/system/settings` | 查询公开注册、统一网关访问地址、客户端额度透出配置与当前组织 SCIM 状态(仅平台管理员) |
 | `PATCH /api/v1/system/settings` | 修改公开注册、归属组织、默认角色、邮箱验证、统一网关地址与上游额度透出配置(仅平台管理员) |
+
+`GET` 与 `PATCH /api/v1/system/settings` 的响应都包含 `scim_base_url` 和 `scim_token_configured`；前者由当前访问地址计算，后者表示当前组织是否存在未吊销 SCIM Token。
+
+### 企业身份（SAML / SCIM）
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/v1/auth/saml-providers` | 登录页读取启用的 SAML 提供方 `id` 与显示名 |
+| `GET /api/v1/auth/saml/{id}/login` | 发起签名 AuthnRequest 并建立一次性浏览器绑定 |
+| `POST /api/v1/auth/saml/{id}/callback` | 消费 IdP Response，建立会话 |
+| `GET /api/v1/auth/saml/{id}/metadata` | 返回 SP 元数据 XML |
+| `GET /api/v1/system/saml-providers` | 查询当前组织 SAML 配置（仅平台管理员；SP 私钥不出参） |
+| `POST /api/v1/system/saml-providers` | 创建配置并生成 SP 证书/私钥（仅平台管理员） |
+| `PATCH /api/v1/system/saml-providers/{id}` | 更新 IdP 与角色配置（仅平台管理员） |
+| `GET /api/v1/system/saml-providers/{id}/metadata` | 读取已保存 IdP 元数据 |
+| `PUT /api/v1/system/saml-providers/{id}/metadata` | 上传并解析 IdP 元数据（JSON 字段 `idp_metadata_xml`，最大 1 MiB） |
+| `DELETE /api/v1/system/saml-providers/{id}` | 删除 SAML 配置（仅平台管理员） |
+| `POST /api/v1/scim/tokens` | 生成当前组织 SCIM Token（`user:manage`；明文只出现一次，响应带 `Cache-Control: no-store`） |
+| `DELETE /api/v1/scim/tokens` | 吊销当前组织 SCIM Token（`user:manage`） |
+
+SAML 响应包含 ACS、SP 元数据地址、`sp_entity_id` 与 `sp_certificate`；`idp_metadata_xml` 不在列表响应中重复返回。SCIM v2 基础地址为 `/api/v1/scim/v2`，使用 Bearer Token；User 映射、错误响应、Groups 空集合和审计口径见企业接入指南。
 | `GET /api/v1/system/gateway-info` | 查询系统统一配置的网关访问地址（所有已登录用户可读，未配置时返回空值由客户端自动识别） |
 | `GET /api/v1/system/email/settings` | 查询邮件服务配置；SMTP 密码只返回是否已保存(仅平台管理员) |
 | `PATCH /api/v1/system/email/settings` | 修改 SMTP、发件人与公开访问地址配置(仅平台管理员) |

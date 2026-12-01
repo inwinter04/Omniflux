@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import { $t } from '@/locales';
-import { fetchPublicOIDCProviders, fetchRegistrationOptions } from '@/service/api';
+import { fetchPublicOIDCProviders, fetchPublicSAMLProviders, fetchRegistrationOptions } from '@/service/api';
 import { useAuthStore } from '@/store/modules/auth';
 import { useNaiveForm } from '@/hooks/common/form';
 
@@ -15,6 +15,7 @@ const router = useRouter();
 const authStore = useAuthStore();
 const registrationEnabled = ref(false);
 const oidcProviders = ref<Api.Management.PublicOIDCProvider[]>([]);
+const samlProviders = ref<Api.Management.PublicSAMLProvider[]>([]);
 const message = useMessage();
 const { formRef, validate } = useNaiveForm();
 
@@ -29,13 +30,22 @@ const model: FormModel = reactive({
 });
 
 onMounted(async () => {
-  const [registration, providers] = await Promise.all([fetchRegistrationOptions(), fetchPublicOIDCProviders()]);
+  const [registration, oidcResult, samlResult] = await Promise.all([
+    fetchRegistrationOptions(),
+    fetchPublicOIDCProviders(),
+    fetchPublicSAMLProviders()
+  ]);
   registrationEnabled.value = !registration.error && registration.data.enabled;
-  oidcProviders.value = providers.error || !providers.data ? [] : providers.data;
+  oidcProviders.value = oidcResult.error || !oidcResult.data ? [] : oidcResult.data;
+  samlProviders.value = samlResult.error || !samlResult.data ? [] : samlResult.data;
 });
 
 function startOIDC(id: string) {
   window.location.assign(`/api/v1/auth/oidc/${encodeURIComponent(id)}/login`);
+}
+
+function startSAML(id: string) {
+  window.location.assign(`/api/v1/auth/saml/${encodeURIComponent(id)}/login`);
 }
 
 const rules = computed<Record<keyof FormModel, App.Global.FormRule[]>>(() => {
@@ -88,7 +98,7 @@ async function handleSubmit() {
     <NButton type="primary" size="large" round block :loading="authStore.loginLoading" @click="handleSubmit">
       {{ $t('business.log-in') }}
     </NButton>
-    <div v-if="oidcProviders.length" class="mt-20px">
+    <div v-if="oidcProviders.length || samlProviders.length" class="mt-20px">
       <NDivider class="sso-divider">{{ $t('business.or-use-enterprise-sso') }}</NDivider>
       <div class="flex flex-col gap-10px">
         <NButton
@@ -98,6 +108,16 @@ async function handleSubmit() {
           size="large"
           block
           @click="startOIDC(provider.id)"
+        >
+          {{ $t('business.sign-in-with-provider', { name: provider.name }) }}
+        </NButton>
+        <NButton
+          v-for="provider in samlProviders"
+          :key="provider.id"
+          secondary
+          size="large"
+          block
+          @click="startSAML(provider.id)"
         >
           {{ $t('business.sign-in-with-provider', { name: provider.name }) }}
         </NButton>
