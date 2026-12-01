@@ -17,6 +17,7 @@ import (
 	"github.com/inwinter04/omniflux/internal/auth"
 	"github.com/inwinter04/omniflux/internal/compliance"
 	"github.com/inwinter04/omniflux/internal/dataplane"
+	"github.com/maximhq/bifrost/core/schemas"
 )
 
 type promptRunRequest struct {
@@ -27,34 +28,38 @@ type promptRunRequest struct {
 }
 
 type promptRunResponse struct {
-	ID               string          `json:"id"`
-	GroupID          string          `json:"group_id"`
-	Kind             string          `json:"kind"`
-	Status           string          `json:"status"`
-	Version          int             `json:"version"`
-	VersionID        string          `json:"version_id"`
-	ModelServiceID   string          `json:"model_service_id"`
-	ModelServiceName string          `json:"model_service_name"`
-	RenderedPrompt   string          `json:"rendered_prompt"`
-	Response         string          `json:"response"`
-	StructuredOutput json.RawMessage `json:"structured_output,omitempty"`
-	SchemaValid      *bool           `json:"schema_valid"`
-	Error            string          `json:"error,omitempty"`
-	Provider         string          `json:"provider"`
-	UpstreamModel    string          `json:"upstream_model"`
-	InputTokens      int64           `json:"input_tokens"`
-	OutputTokens     int64           `json:"output_tokens"`
-	CachedTokens     int64           `json:"cached_tokens"`
-	ReasoningTokens  int64           `json:"reasoning_tokens"`
-	Cost             float64         `json:"cost"`
-	CostCurrency     string          `json:"cost_currency"`
-	FirstTokenMS     *int            `json:"first_token_ms"`
-	TotalMS          int             `json:"total_ms"`
-	Score            *float64        `json:"score"`
-	Matched          *bool           `json:"matched"`
-	EvaluationSetID  *string         `json:"evaluation_set_id"`
-	EvaluationCaseID *string         `json:"evaluation_case_id"`
-	CreatedAt        time.Time       `json:"created_at"`
+	ID                  string          `json:"id"`
+	GroupID             string          `json:"group_id"`
+	Kind                string          `json:"kind"`
+	Status              string          `json:"status"`
+	Version             int             `json:"version"`
+	VersionID           string          `json:"version_id"`
+	ModelServiceID      string          `json:"model_service_id"`
+	ModelServiceName    string          `json:"model_service_name"`
+	RenderedPrompt      string          `json:"rendered_prompt"`
+	Response            string          `json:"response"`
+	StructuredOutput    json.RawMessage `json:"structured_output,omitempty"`
+	SchemaValid         *bool           `json:"schema_valid"`
+	Error               string          `json:"error,omitempty"`
+	Provider            string          `json:"provider"`
+	UpstreamModel       string          `json:"upstream_model"`
+	InputTokens         int64           `json:"input_tokens"`
+	OutputTokens        int64           `json:"output_tokens"`
+	CachedTokens        int64           `json:"cached_tokens"`
+	ReasoningTokens     int64           `json:"reasoning_tokens"`
+	Cost                float64         `json:"cost"`
+	CostCurrency        string          `json:"cost_currency"`
+	FirstTokenMS        *int            `json:"first_token_ms"`
+	TotalMS             int             `json:"total_ms"`
+	Score               *float64        `json:"score"`
+	JudgeReason         *string         `json:"judge_reason"`
+	JudgeError          *string         `json:"judge_error"`
+	JudgeRunID          *string         `json:"judge_run_id"`
+	EvaluationMatchType string          `json:"-"`
+	Matched             *bool           `json:"matched"`
+	EvaluationSetID     *string         `json:"evaluation_set_id"`
+	EvaluationCaseID    *string         `json:"evaluation_case_id"`
+	CreatedAt           time.Time       `json:"created_at"`
 }
 
 type promptRunContext struct {
@@ -200,6 +205,7 @@ func (d ServerDeps) executePromptRun(ctx context.Context, principal auth.Princip
 		evaluationSetID, evaluationCaseID = &evaluation.SetID, &evaluation.CaseID
 		response.EvaluationSetID = stringUUIDPtr(evaluation.SetID)
 		response.EvaluationCaseID = stringUUIDPtr(evaluation.CaseID)
+		response.EvaluationMatchType = evaluation.MatchType
 	}
 	if _, err := d.Pool.Exec(ctx, `
 		INSERT INTO prompt_runs(id, group_id, organization_id, asset_id, version_id, evaluation_set_id, evaluation_case_id,
@@ -236,15 +242,107 @@ func (d ServerDeps) executePromptRun(ctx context.Context, principal auth.Princip
 			}
 		}
 	}
-	if evaluation != nil && response.Status == "success" {
-		matched, score := evaluatePromptOutput(evaluation.MatchType, evaluation.Expected, response.Response)
-		response.Matched, response.Score = &matched, &score
+	if evaluation != nil {
+		switch evaluation.MatchType {
+		case "judge":
+			if response.Status == "success" && evaluation.JudgeServiceID != uuid.Nil {
+				response = d.executeEvaluationJudge(ctx, principal, groupID, assetID, runContext, evaluation, response)
+			} else {
+				judgeError := "target prompt run was not successful"
+				response.JudgeError = &judgeError
+			}
+		default:
+			matched, score := evaluatePromptOutput(evaluation.MatchType, evaluation.Expected, response.Response)
+			response.Matched, response.Score = &matched, &score
+		}
 	}
 	if err := d.finalizePromptRun(ctx, runID, response, runContext.policy); err != nil {
 		response.Status = "failed"
 		response.Error = "prompt_run_finalize_failed"
 	}
 	return response
+}
+
+// executeEvaluationJudge 使用指定评审模型给被测输出打分;评审调用单独落库,并只把结果写回被测运行。
+func (d ServerDeps) executeEvaluationJudge(ctx context.Context, principal auth.Principal, groupID, assetID uuid.UUID,
+	runContext promptRunContext, evaluation *evaluationRunTarget,
+	original promptRunResponse) promptRunResponse {
+	judgeRunID := uuid.New()
+	judgeRun := promptRunResponse{
+		ID: judgeRunID.String(), GroupID: groupID.String(), Kind: "evaluation", Status: "running",
+		Version: runContext.version, VersionID: runContext.versionID.String(), ModelServiceID: evaluation.JudgeServiceID.String(),
+		RenderedPrompt: evaluation.Expected, CreatedAt: time.Now(),
+		EvaluationSetID: stringUUIDPtr(evaluation.SetID), EvaluationCaseID: stringUUIDPtr(evaluation.CaseID),
+		EvaluationMatchType: "judge",
+	}
+	userPayload, marshalErr := json.Marshal(map[string]any{"input": evaluation.Input, "output": original.Response})
+	if marshalErr != nil {
+		judgeError := "failed to encode AI judge input"
+		original.JudgeError = &judgeError
+		judgeRun.Status, judgeRun.Error = "failed", judgeError
+		d.finalizePromptRun(ctx, judgeRunID, judgeRun, runContext.policy)
+		return original
+	}
+	systemPrompt := "You are an impartial AI evaluator. Score the target output from 1 to 5 using the given criteria. " +
+		"Respond with only one JSON object: {\"score\": <integer 1-5>, \"reason\": \"<short reason>\"}. " +
+		"Write the reason in the same language as the criteria."
+	userPrompt := string(userPayload)
+	judgeRun.RenderedPrompt = systemPrompt + "\n\n" + userPrompt
+	storedPrompt, _, _ := compliance.ApplyPolicy(judgeRun.RenderedPrompt, runContext.policy)
+	evaluationSetID, evaluationCaseID := evaluation.SetID, evaluation.CaseID
+	if _, err := d.Pool.Exec(ctx, `
+		INSERT INTO prompt_runs(id, group_id, organization_id, asset_id, version_id, evaluation_set_id, evaluation_case_id,
+		                        actor_user_id, kind, model_service_id, rendered_prompt)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+	`, judgeRunID, groupID, principal.OrganizationID, assetID, runContext.versionID, &evaluationSetID, &evaluationCaseID,
+		principal.UserID, judgeRun.Kind, evaluation.JudgeServiceID, storedPrompt); err != nil {
+		judgeError := "failed to create AI judge run record"
+		original.JudgeError = &judgeError
+		judgeRun.Status, judgeRun.Error = "failed", judgeError
+		d.finalizePromptRun(ctx, judgeRunID, judgeRun, runContext.policy)
+		return original
+	}
+	plane := dataplane.Deps{Logger: d.Logger, Pool: d.Pool, Engine: d.Engine}
+	content := schemas.ChatMessageContent{ContentStr: &systemPrompt}
+	systemMessage := schemas.ChatMessage{Role: schemas.ChatMessageRoleSystem, Content: &content}
+	userContent := schemas.ChatMessageContent{ContentStr: &userPrompt}
+	userMessage := schemas.ChatMessage{Role: schemas.ChatMessageRoleUser, Content: &userContent}
+	result, runErr := plane.DebugConversation(ctx, principal.OrganizationID, evaluation.JudgeServiceID,
+		[]schemas.ChatMessage{systemMessage, userMessage}, nil)
+	if runErr != nil {
+		judgeRun.Status, judgeRun.Error = "failed", runErr.Error()
+		judgeError := "AI judge call failed: " + runErr.Error()
+		original.JudgeError = &judgeError
+		if finalizeErr := d.finalizePromptRun(ctx, judgeRunID, judgeRun, runContext.policy); finalizeErr != nil {
+			d.Logger.Warn("finalize AI judge run failed", "run_id", judgeRunID, "error", finalizeErr)
+		}
+		return original
+	}
+	judgeRun.Status = "success"
+	judgeRun.Response = result.Response
+	judgeRun.Provider, judgeRun.UpstreamModel = result.Provider, result.UpstreamModel
+	judgeRun.InputTokens, judgeRun.OutputTokens = result.InputTokens, result.OutputTokens
+	judgeRun.CachedTokens, judgeRun.ReasoningTokens = result.CachedTokens, result.ReasoningTokens
+	judgeRun.Cost, judgeRun.FirstTokenMS, judgeRun.TotalMS = result.Cost, result.FirstTokenMS, result.TotalMS
+	judgeRun.CostCurrency = result.Currency
+	score, reason, parseErr := parseJudgeEvaluation(result.Response)
+	if parseErr != nil {
+		judgeError := "invalid AI judge response: " + parseErr.Error()
+		original.JudgeError = &judgeError
+	} else {
+		original.Score, original.JudgeReason = &score, &reason
+	}
+	matched := parseErr == nil && score >= 4
+	original.Matched = &matched
+	judgeRunIDText := judgeRunID.String()
+	original.JudgeRunID = &judgeRunIDText
+	if finalizeErr := d.finalizePromptRun(ctx, judgeRunID, judgeRun, runContext.policy); finalizeErr != nil {
+		d.Logger.Warn("finalize AI judge run failed", "run_id", judgeRunID, "error", finalizeErr)
+		judgeError := "failed to persist AI judge run"
+		original.Score, original.JudgeReason, original.Matched = nil, nil, nil
+		original.JudgeError = &judgeError
+	}
+	return original
 }
 
 func (d ServerDeps) finalizePromptRun(ctx context.Context, runID uuid.UUID, response promptRunResponse, policy compliance.Policy) error {
@@ -258,11 +356,13 @@ func (d ServerDeps) finalizePromptRun(ctx context.Context, runID uuid.UUID, resp
 	_, err := d.Pool.Exec(context.WithoutCancel(ctx), `
 		UPDATE prompt_runs SET status=$2, response_text=$3, structured_output=$4, schema_valid=$5, error_message=$6,
 		                       provider=$7, upstream_model=$8, input_tokens=$9, output_tokens=$10, cached_tokens=$11,
-		                       reasoning_tokens=$12, cost=$13, first_token_ms=$14, total_ms=$15, score=$16, matched=$17, cost_currency=$18, finished_at=now()
+		                       reasoning_tokens=$12, cost=$13, first_token_ms=$14, total_ms=$15, score=$16, matched=$17,
+		                       cost_currency=$18, judge_reason=$19, judge_error=$20, judge_run_id=$21, finished_at=now()
 		WHERE id=$1
 	`, runID, response.Status, response.Response, response.StructuredOutput, response.SchemaValid, nullableRunError(response.Error),
 		response.Provider, response.UpstreamModel, response.InputTokens, response.OutputTokens, response.CachedTokens,
-		response.ReasoningTokens, response.Cost, response.FirstTokenMS, response.TotalMS, response.Score, response.Matched, response.CostCurrency)
+		response.ReasoningTokens, response.Cost, response.FirstTokenMS, response.TotalMS, response.Score, response.Matched, response.CostCurrency, response.JudgeReason, response.JudgeError,
+		response.JudgeRunID)
 	if err != nil {
 		d.Logger.Warn("finalize prompt run failed", "run_id", runID, "error", err)
 	}
@@ -369,7 +469,8 @@ func (d ServerDeps) PromptRunHistory(w http.ResponseWriter, r *http.Request) {
 		SELECT r.id, r.group_id, r.kind, r.status, v.version, r.version_id, r.model_service_id, s.name,
 		       r.rendered_prompt, r.response_text, r.structured_output, r.schema_valid, COALESCE(r.error_message, ''),
 		       COALESCE(r.provider, ''), COALESCE(r.upstream_model, ''), r.input_tokens, r.output_tokens, r.cached_tokens,
-		       r.reasoning_tokens, r.cost, r.cost_currency, r.first_token_ms, r.total_ms, r.score, r.matched, r.evaluation_set_id, r.evaluation_case_id, r.created_at
+		       r.reasoning_tokens, r.cost, r.cost_currency, r.first_token_ms, r.total_ms, r.score, r.judge_reason, r.judge_error,
+		       r.judge_run_id, r.matched, r.evaluation_set_id, r.evaluation_case_id, r.created_at
 		FROM prompt_runs r
 		JOIN model_services s ON s.id = r.model_service_id
 		JOIN asset_versions v ON v.id = r.version_id
@@ -388,7 +489,7 @@ func (d ServerDeps) PromptRunHistory(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&id, &groupID, &item.Kind, &item.Status, &item.Version, &versionID, &serviceID, &item.ModelServiceName,
 			&item.RenderedPrompt, &item.Response, &item.StructuredOutput, &item.SchemaValid, &item.Error, &item.Provider, &item.UpstreamModel,
 			&item.InputTokens, &item.OutputTokens, &item.CachedTokens, &item.ReasoningTokens, &item.Cost, &item.CostCurrency, &item.FirstTokenMS, &item.TotalMS,
-			&item.Score, &item.Matched, &item.EvaluationSetID, &item.EvaluationCaseID, &item.CreatedAt); err != nil {
+			&item.Score, &item.JudgeReason, &item.JudgeError, &item.JudgeRunID, &item.Matched, &item.EvaluationSetID, &item.EvaluationCaseID, &item.CreatedAt); err != nil {
 			adminError(w, http.StatusInternalServerError, "PROMPT_RUN_HISTORY_FAILED", "failed-to-read-run-records", nil)
 			return
 		}

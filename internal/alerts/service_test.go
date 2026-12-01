@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -122,6 +125,248 @@ func createWebhookChannel(t *testing.T, env *alertTestEnv, target string, withSe
 	return channelID
 }
 
+func createAlertChannel(t *testing.T, env *alertTestEnv, channelType, target, secret string) uuid.UUID {
+	t.Helper()
+	channelID := uuid.New()
+	var ciphertext []byte
+	if secret != "" {
+		encrypted, err := vault.Encrypt([]byte(strings.Repeat("a", 32)), []byte(secret))
+		if err != nil {
+			t.Fatalf("encrypt alert channel secret: %v", err)
+		}
+		ciphertext = encrypted
+	}
+	if _, err := env.pool.Exec(context.Background(), `
+		INSERT INTO alert_channels(id, organization_id, name, channel_type, enabled, target, secret_ciphertext)
+		VALUES ($1,$2,$3,$4,true,$5,$6)
+	`, channelID, env.orgID, channelType+" alert", channelType, target, ciphertext); err != nil {
+		t.Fatalf("insert %s channel: %v", channelType, err)
+	}
+	return channelID
+}
+
+type capturedIMRequest struct {
+	URL  *url.URL
+	Body []byte
+}
+
+func TestIMChannelDeliveriesUseOfficialProtocols(t *testing.T) {
+	env := newAlertTestEnv(t)
+	ctx := context.Background()
+	var mu sync.Mutex
+	captures := map[string][]capturedIMRequest{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		captures[r.URL.Path] = append(captures[r.URL.Path], capturedIMRequest{URL: r.URL, Body: raw})
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/dingtalk":
+			w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+		case "/feishu":
+			w.Write([]byte(`{"StatusCode":0,"StatusMessage":"success","code":0,"data":{},"msg":"success"}`))
+		case "/wecom":
+			w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer server.Close()
+	secret := "im-signing-secret"
+	createAlertChannel(t, env, "dingtalk", server.URL+"/dingtalk", secret)
+	createAlertChannel(t, env, "feishu", server.URL+"/feishu", secret)
+	createAlertChannel(t, env, "wecom", server.URL+"/wecom", "")
+	createAlertChannel(t, env, "slack", server.URL+"/slack", "")
+	event := Event{
+		OrganizationID: env.orgID, EventType: "provider.unhealthy", Severity: "critical",
+		DedupeKey: "im-protocol:test", Title: "Provider unhealthy",
+		Summary: "credentials rejected", Metadata: map[string]any{"reason": "credentials_rejected"},
+	}
+	if err := env.service.Enqueue(ctx, event); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	acquired, sent, failed, err := env.service.DispatchPending(ctx, 20)
+	if err != nil || !acquired || sent != 4 || failed != 0 {
+		t.Fatalf("dispatch acquired=%v sent=%d failed=%d err=%v", acquired, sent, failed, err)
+	}
+	take := func(path string) capturedIMRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(captures[path]) != 1 {
+			t.Fatalf("requests for %s = %d, want 1", path, len(captures[path]))
+		}
+		request := captures[path][0]
+		captures[path] = nil
+		return request
+	}
+	contentParts := []string{
+		"**Provider unhealthy**", "severity: critical", "event_type: provider.unhealthy",
+		"occurred_at:", "credentials rejected",
+	}
+
+	dingtalk := take("/dingtalk")
+	query := dingtalk.URL.Query()
+	timestamp := query.Get("timestamp")
+	receivedSign := query.Get("sign")
+	if timestamp == "" || receivedSign == "" {
+		t.Fatalf("dingtalk query=%v", query)
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	fmtTimestamp := timestamp + "\n" + secret
+	mac.Write([]byte(fmtTimestamp))
+	wantSign := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	if receivedSign != wantSign {
+		t.Fatalf("dingtalk sign=%s want=%s", receivedSign, wantSign)
+	}
+	var dingtalkPayload struct {
+		Markdown struct {
+			Title string `json:"title"`
+			Text  string `json:"text"`
+		} `json:"markdown"`
+	}
+	if err := json.Unmarshal(dingtalk.Body, &dingtalkPayload); err != nil {
+		t.Fatal(err)
+	}
+	if dingtalkPayload.Markdown.Title != "Provider unhealthy" {
+		t.Fatalf("dingtalk title=%q", dingtalkPayload.Markdown.Title)
+	}
+	for _, part := range contentParts {
+		if !strings.Contains(dingtalkPayload.Markdown.Text, part) {
+			t.Fatalf("dingtalk text=%q missing %q", dingtalkPayload.Markdown.Text, part)
+		}
+	}
+
+	feishu := take("/feishu")
+	var feishuPayload struct {
+		Timestamp string `json:"timestamp"`
+		Sign      string `json:"sign"`
+		MsgType   string `json:"msg_type"`
+		Content   struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(feishu.Body, &feishuPayload); err != nil {
+		t.Fatal(err)
+	}
+	if feishuPayload.Timestamp == "" || feishuPayload.Sign == "" || feishuPayload.MsgType != "text" {
+		t.Fatalf("feishu payload=%+v", feishuPayload)
+	}
+	feishuSignInput := feishuPayload.Timestamp + "\n" + secret
+	feishuMAC := hmac.New(sha256.New, []byte(feishuSignInput))
+	feishuMAC.Write(nil)
+	if feishuPayload.Sign != base64.StdEncoding.EncodeToString(feishuMAC.Sum(nil)) {
+		t.Fatalf("feishu sign=%s", feishuPayload.Sign)
+	}
+	for _, part := range contentParts {
+		if !strings.Contains(feishuPayload.Content.Text, part) {
+			t.Fatalf("feishu text=%q missing %q", feishuPayload.Content.Text, part)
+		}
+	}
+
+	wecom := take("/wecom")
+	var wecomPayload struct {
+		Markdown struct {
+			Content string `json:"content"`
+		} `json:"markdown"`
+	}
+	if err := json.Unmarshal(wecom.Body, &wecomPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(wecomPayload.Markdown.Content) > 4096 {
+		t.Fatalf("wecom content bytes=%d", len(wecomPayload.Markdown.Content))
+	}
+	for _, part := range contentParts {
+		if !strings.Contains(wecomPayload.Markdown.Content, part) {
+			t.Fatalf("wecom content=%q missing %q", wecomPayload.Markdown.Content, part)
+		}
+	}
+
+	slack := take("/slack")
+	var slackPayload struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(slack.Body, &slackPayload); err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range contentParts {
+		if !strings.Contains(slackPayload.Text, part) {
+			t.Fatalf("slack text=%q missing %q", slackPayload.Text, part)
+		}
+	}
+}
+
+func TestIMChannelBusinessErrorsUseRetryPath(t *testing.T) {
+	env := newAlertTestEnv(t)
+	ctx := context.Background()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dingtalk":
+			w.Write([]byte(`{"errcode":310000,"errmsg":"sign not match"}`))
+		case "/feishu":
+			w.Write([]byte(`{"code":19021,"msg":"sign match fail"}`))
+		case "/wecom":
+			w.Write([]byte(`{"errcode":93200,"errmsg":"markdown content is invalid"}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer server.Close()
+	createAlertChannel(t, env, "dingtalk", server.URL+"/dingtalk", "im-signing-secret")
+	createAlertChannel(t, env, "feishu", server.URL+"/feishu", "im-signing-secret")
+	createAlertChannel(t, env, "wecom", server.URL+"/wecom", "")
+	event := Event{
+		OrganizationID: env.orgID, EventType: "circuit_breaker.open", Severity: "critical",
+		DedupeKey: "im-business-error:test", Title: "Circuit open", Summary: "all failures",
+	}
+	if err := env.service.Enqueue(ctx, event); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if _, err := env.pool.Exec(ctx, `UPDATE alert_outbox SET max_attempts=2`); err != nil {
+		t.Fatal(err)
+	}
+	acquired, sent, failed, err := env.service.DispatchPending(ctx, 20)
+	if err != nil || !acquired || sent != 0 || failed != 3 {
+		t.Fatalf("first dispatch acquired=%v sent=%d failed=%d err=%v", acquired, sent, failed, err)
+	}
+	var state string
+	var attempts int
+	if err := env.pool.QueryRow(ctx, `SELECT state,attempts FROM alert_outbox LIMIT 1`).Scan(&state, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if state != "pending" || attempts != 1 {
+		t.Fatalf("retry state=%s attempts=%d", state, attempts)
+	}
+	if _, err := env.pool.Exec(ctx, `UPDATE alert_outbox SET next_retry_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	acquired, sent, failed, err = env.service.DispatchPending(ctx, 20)
+	if err != nil || !acquired || sent != 0 || failed != 3 {
+		t.Fatalf("final dispatch acquired=%v sent=%d failed=%d err=%v", acquired, sent, failed, err)
+	}
+	var failedCount int
+	if err := env.pool.QueryRow(ctx,
+		`SELECT count(*) FROM alert_outbox WHERE state='failed' AND attempts=2`).Scan(&failedCount); err != nil {
+		t.Fatal(err)
+	}
+	if failedCount != 3 {
+		t.Fatalf("failed rows=%d want=3", failedCount)
+	}
+	for channelType, expected := range map[string]string{
+		"dingtalk": "errcode=310000", "feishu": "code=19021", "wecom": "errcode=93200",
+	} {
+		var lastError string
+		if err := env.pool.QueryRow(ctx, `
+			SELECT o.last_error FROM alert_outbox o
+			JOIN alert_channels c ON c.id=o.channel_id WHERE c.channel_type=$1
+		`, channelType).Scan(&lastError); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(lastError, expected) {
+			t.Fatalf("%s last error=%q missing %q", channelType, lastError, expected)
+		}
+	}
+}
 func outboxCount(t *testing.T, env *alertTestEnv, where string, args ...any) int {
 	t.Helper()
 	var count int

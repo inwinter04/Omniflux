@@ -15,8 +15,12 @@ func TestSoftBudgetAndAlertManagementAPI(t *testing.T) {
 	admin := sessionClient(t, "it-admin@test.local", "it-admin-password-123456")
 
 	webhookCalled := false
-	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		webhookCalled = true
+		if r.Header.Get("Content-Type") == "application/json" && strings.Contains(r.URL.RawQuery, "timestamp=") && strings.Contains(r.URL.RawQuery, "sign=") {
+			w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer webhook.Close()
@@ -67,26 +71,71 @@ func TestSoftBudgetAndAlertManagementAPI(t *testing.T) {
 
 	// 规则 CRUD:非法连续次数返回 400,合法保存返回新值。
 	code, body = doJSON(t, admin, http.MethodGet, "/api/v1/alerts/rules", nil)
-	if code != http.StatusOK || body["data"].(map[string]any)["provider_unhealthy_consecutive"].(float64) != 3 {
+	rules := body["data"].(map[string]any)
+	if code != http.StatusOK || rules["provider_unhealthy_consecutive"].(float64) != 3 ||
+		rules["cost_anomaly_enabled"] != false || rules["cost_anomaly_multiplier"].(float64) != 3 ||
+		rules["cost_anomaly_min_amount"].(float64) != 1 ||
+		rules["budget_forecast_enabled"] != true || rules["budget_forecast_percent"].(float64) != 100 {
 		t.Fatalf("default rules status=%d body=%v", code, body)
 	}
-	code, _ = doJSON(t, admin, http.MethodPatch, "/api/v1/alerts/rules", map[string]any{
+	code, body = doJSON(t, admin, http.MethodPatch, "/api/v1/alerts/rules", map[string]any{
 		"budget_soft_enabled": true, "budget_hard_enabled": true,
 		"provider_unhealthy_enabled": true, "provider_unhealthy_consecutive": 0,
 		"proxy_failover_enabled": true, "circuit_breaker_enabled": true,
 		"upstream_low_balance_enabled": true, "upstream_low_balance_threshold": "5",
 	})
-	if code != http.StatusBadRequest {
-		t.Fatalf("invalid rules status=%d, want 400", code)
+	if code != http.StatusBadRequest || body["reason"] != "provider-unhealthy-consecutive-must-be-at-least-1" {
+		t.Fatalf("invalid rules status=%d body=%v", code, body)
+	}
+	for _, test := range []struct {
+		payload map[string]any
+		reason  string
+	}{
+		{
+			payload: map[string]any{"cost_anomaly_multiplier": 1.09},
+			reason:  "cost-anomaly-multiplier-must-be-between-1.1-and-100",
+		},
+		{
+			payload: map[string]any{"cost_anomaly_min_amount": -1},
+			reason:  "cost-anomaly-min-amount-must-be-non-negative",
+		},
+		{
+			payload: map[string]any{"budget_forecast_percent": 49},
+			reason:  "budget-forecast-percent-must-be-between-50-and-200",
+		},
+	} {
+		code, body = doJSON(t, admin, http.MethodPatch, "/api/v1/alerts/rules", test.payload)
+		if code != http.StatusBadRequest || body["reason"] != test.reason {
+			t.Fatalf("invalid rule payload=%v status=%d body=%v", test.payload, code, body)
+		}
 	}
 	code, body = doJSON(t, admin, http.MethodPatch, "/api/v1/alerts/rules", map[string]any{
 		"budget_soft_enabled": true, "budget_hard_enabled": true,
 		"provider_unhealthy_enabled": true, "provider_unhealthy_consecutive": 4,
 		"proxy_failover_enabled": true, "circuit_breaker_enabled": true,
 		"upstream_low_balance_enabled": true, "upstream_low_balance_threshold": "5.00000000",
+		"cost_anomaly_enabled": true, "cost_anomaly_multiplier": 2.5,
+		"cost_anomaly_min_amount": 0.5, "budget_forecast_enabled": true,
+		"budget_forecast_percent": 150,
 	})
-	if code != http.StatusOK || body["data"].(map[string]any)["provider_unhealthy_consecutive"].(float64) != 4 {
+	rules = body["data"].(map[string]any)
+	if code != http.StatusOK || rules["provider_unhealthy_consecutive"].(float64) != 4 ||
+		rules["cost_anomaly_enabled"] != true || rules["cost_anomaly_multiplier"].(float64) != 2.5 ||
+		rules["cost_anomaly_min_amount"].(float64) != 0.5 ||
+		rules["budget_forecast_enabled"] != true || rules["budget_forecast_percent"].(float64) != 150 {
 		t.Fatalf("save rules status=%d body=%v", code, body)
+	}
+
+	// 省略新字段时保存保持原值,与既有 PATCH 三态语义一致。
+	code, body = doJSON(t, admin, http.MethodPatch, "/api/v1/alerts/rules", map[string]any{
+		"provider_unhealthy_consecutive": 5,
+	})
+	rules = body["data"].(map[string]any)
+	if code != http.StatusOK || rules["cost_anomaly_enabled"] != true ||
+		rules["cost_anomaly_multiplier"].(float64) != 2.5 ||
+		rules["cost_anomaly_min_amount"].(float64) != 0.5 ||
+		rules["budget_forecast_percent"].(float64) != 150 {
+		t.Fatalf("partial rule save status=%d body=%v", code, body)
 	}
 
 	// 渠道 CRUD 与真实 webhook 测试;API 只能回传 has_secret。
@@ -138,6 +187,60 @@ func TestSoftBudgetAndAlertManagementAPI(t *testing.T) {
 	})
 	if code != http.StatusBadRequest {
 		t.Fatalf("invalid target status=%d, want 400", code)
+	}
+
+	// 四种 IM 渠道沿用同一 URL 校验;钉钉/飞书允许加签,企业微信和 Slack 明确拒绝 secret。
+	code, body = doJSON(t, admin, http.MethodPost, "/api/v1/alerts/channels", map[string]any{
+		"name": "DingTalk channel", "channel_type": "dingtalk",
+		"enabled": true, "target": webhook.URL, "secret": "dingtalk-signing-secret",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("create dingtalk status=%d body=%v", code, body)
+	}
+	dingTalkID := body["data"].(map[string]any)["id"].(string)
+	code, _ = doJSON(t, admin, http.MethodPost, "/api/v1/alerts/channels/"+dingTalkID+"/test", nil)
+	if code != http.StatusOK || !webhookCalled {
+		t.Fatalf("test dingtalk status=%d called=%v", code, webhookCalled)
+	}
+
+	for _, channelType := range []string{"feishu", "wecom", "slack"} {
+		code, _ = doJSON(t, admin, http.MethodPost, "/api/v1/alerts/channels", map[string]any{
+			"name": channelType + " channel", "channel_type": channelType,
+			"enabled": true, "target": webhook.URL,
+		})
+		if code != http.StatusOK {
+			t.Fatalf("create %s status=%d", channelType, code)
+		}
+	}
+
+	for _, channelType := range []string{"wecom", "slack"} {
+		code, body = doJSON(t, admin, http.MethodPost, "/api/v1/alerts/channels", map[string]any{
+			"name": channelType + " signed", "channel_type": channelType,
+			"enabled": true, "target": webhook.URL, "secret": "unsupported-secret",
+		})
+		if code != http.StatusBadRequest {
+			t.Fatalf("create %s with secret status=%d body=%v", channelType, code, body)
+		}
+		if body["code"] != "ALERT_CHANNEL_SECRET_UNSUPPORTED" ||
+			body["reason"] != "secret-is-not-supported-for-this-channel-type" {
+			t.Fatalf("%s unsupported secret body=%v", channelType, body)
+		}
+	}
+
+	// 更新已有不支持加签的渠道时,非空 secret 同样返回 400。
+	code, body = doJSON(t, admin, http.MethodPost, "/api/v1/alerts/channels", map[string]any{
+		"name": "Slack unsigned", "channel_type": "slack",
+		"enabled": true, "target": webhook.URL,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("create unsigned slack status=%d body=%v", code, body)
+	}
+	slackID := body["data"].(map[string]any)["id"].(string)
+	code, body = doJSON(t, admin, http.MethodPatch, "/api/v1/alerts/channels/"+slackID, map[string]any{
+		"name": "Slack signed", "secret": "unsupported-secret",
+	})
+	if code != http.StatusBadRequest || body["reason"] != "secret-is-not-supported-for-this-channel-type" {
+		t.Fatalf("update slack with secret status=%d body=%v", code, body)
 	}
 
 	// viewer 具备读权限但没有 org:manage。

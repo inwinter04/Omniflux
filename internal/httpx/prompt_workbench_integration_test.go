@@ -30,7 +30,17 @@ func TestIntegrationPromptWorkbench(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		content := `{"name":"Ada","age":36}`
+		responseContent := `{"name":"Ada","age":36}`
+		if messages, ok := request["messages"].([]any); ok && len(messages) > 0 {
+			if first, ok := messages[0].(map[string]any); ok && first["role"] == "system" {
+				switch request["model"] {
+				case "judge-good":
+					responseContent = `{"score":5,"reason":"excellent"}`
+				case "judge-bad":
+					responseContent = "not-json"
+				}
+			}
+		}
 		if request["stream"] == true {
 			w.Header().Set("Content-Type", "text/event-stream")
 			parts := []string{`{"name":`, `"Ada",`, `"age":36}`}
@@ -52,7 +62,7 @@ func TestIntegrationPromptWorkbench(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id": "chatcmpl-mock", "object": "chat.completion", "created": 1, "model": request["model"],
 			"choices": []any{map[string]any{
-				"index": 0, "message": map[string]any{"role": "assistant", "content": content}, "finish_reason": "stop",
+				"index": 0, "message": map[string]any{"role": "assistant", "content": responseContent}, "finish_reason": "stop",
 			}},
 			"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
 		})
@@ -99,6 +109,21 @@ func TestIntegrationPromptWorkbench(t *testing.T) {
 		})
 		assertAssetStatus(t, code, body, http.StatusOK)
 		serviceIDs = append(serviceIDs, assetDataMap(t, body)["id"].(string))
+	}
+	judgeServices := map[string]string{
+		"judge-good": "judge-good",
+		"judge-bad":  "judge-bad",
+	}
+	for name, upstreamModel := range judgeServices {
+		code, body = doJSON(t, admin, http.MethodPost, "/api/v1/model-services", map[string]any{
+			"name": name,
+			"candidates": []any{map[string]any{
+				"provider_account_id": accountID, "upstream_model": upstreamModel,
+				"priority": 1, "weight": 1, "input_cost_per_million": 10, "output_cost_per_million": 20, "quality_score": 0.8,
+			}},
+		})
+		assertAssetStatus(t, code, body, http.StatusOK)
+		judgeServices[name] = assetDataMap(t, body)["id"].(string)
 	}
 	code, body = doJSON(t, admin, http.MethodPost, "/api/v1/assets", map[string]any{
 		"name": "Workbench Prompt", "description": "real model test",
@@ -150,11 +175,128 @@ func TestIntegrationPromptWorkbench(t *testing.T) {
 		t.Fatalf("evaluation summary = %#v", summary)
 	}
 
+	code, body = doJSON(t, admin, http.MethodPost, "/api/v1/assets/"+assetID+"/evaluation-sets", map[string]any{
+		"name": "AI review quality", "description": "LLM as judge",
+		"cases": []any{map[string]any{"input": map[string]any{"name": "Ada"}, "match_type": "judge", "expected": "给包含 Ada 和 36 的 JSON 输出满分"}},
+	})
+	assertAssetStatus(t, code, body, http.StatusOK)
+	judgeSetID := assetDataMap(t, body)["id"].(string)
+
+	code, body = doJSON(t, admin, http.MethodPost, "/api/v1/assets/"+assetID+"/evaluate", map[string]any{
+		"version_id": versionID, "evaluation_set_id": judgeSetID, "model_service_ids": serviceIDs[:1],
+	})
+	if code != http.StatusBadRequest || body["code"] != "EVALUATION_JUDGE_MODEL_REQUIRED" ||
+		body["reason"] != "judge-model-service-is-required-for-ai-review-cases" {
+		t.Fatalf("missing judge model response = %d %#v", code, body)
+	}
+
+	code, body = doJSON(t, admin, http.MethodPost, "/api/v1/assets/"+assetID+"/evaluate", map[string]any{
+		"version_id": versionID, "evaluation_set_id": judgeSetID, "model_service_ids": serviceIDs[:1],
+		"judge_model_service_id": judgeServices["judge-good"],
+	})
+	assertAssetStatus(t, code, body, http.StatusOK)
+	evaluation := assetDataMap(t, body)
+	goodGroupID := evaluation["group_id"].(string)
+	summary = evaluation["summary"].(map[string]any)
+	if summary["average_score"].(float64) != 5 || summary["judge_count"].(float64) != 1 || summary["judge_failed_count"].(float64) != 0 {
+		t.Fatalf("judge summary = %#v", summary)
+	}
+	serviceScores := evaluation["model_service_scores"].([]any)
+	if len(serviceScores) != 1 || serviceScores[0].(map[string]any)["average_score"].(float64) != 5 {
+		t.Fatalf("service scores = %#v", serviceScores)
+	}
+	judgeRun := evaluation["runs"].([]any)[0].(map[string]any)
+	if judgeRun["score"].(float64) != 5 || judgeRun["judge_reason"] != "excellent" || judgeRun["judge_error"] != nil ||
+		judgeRun["matched"] != true || judgeRun["judge_run_id"] == nil {
+		t.Fatalf("judge run = %#v", judgeRun)
+	}
+	judgeRunID := judgeRun["judge_run_id"].(string)
+	var storedScore float64
+	var storedReason, storedError *string
+	if err := env.pool.QueryRow(t.Context(), `SELECT score::float8, judge_reason, judge_error, judge_run_id FROM prompt_runs WHERE id = $1`, judgeRun["id"].(string)).
+		Scan(&storedScore, &storedReason, &storedError, &judgeRunID); err != nil {
+		t.Fatal(err)
+	}
+	if storedScore != 5 || storedReason == nil || *storedReason != "excellent" || storedError != nil || judgeRunID == "" {
+		t.Fatalf("stored judge result = %v %v %v %q", storedScore, storedReason, storedError, judgeRunID)
+	}
+	var judgeCost float64
+	if err := env.pool.QueryRow(t.Context(), `SELECT cost FROM prompt_runs WHERE id = $1`, judgeRunID).Scan(&judgeCost); err != nil {
+		t.Fatal(err)
+	}
+	if judgeCost <= 0 || summary["total_cost"].(float64) <= judgeRun["cost"].(float64) {
+		t.Fatalf("judge cost = %v summary = %#v run = %#v", judgeCost, summary, judgeRun)
+	}
+
+	code, body = doJSON(t, admin, http.MethodPost, "/api/v1/assets/"+assetID+"/evaluate", map[string]any{
+		"version_id": versionID, "evaluation_set_id": judgeSetID, "model_service_ids": serviceIDs[:1],
+		"judge_model_service_id": judgeServices["judge-bad"],
+	})
+	assertAssetStatus(t, code, body, http.StatusOK)
+	evaluation = assetDataMap(t, body)
+	summary = evaluation["summary"].(map[string]any)
+	if summary["average_score"] != nil || summary["judge_count"].(float64) != 1 || summary["judge_failed_count"].(float64) != 1 {
+		t.Fatalf("invalid judge summary = %#v", summary)
+	}
+	judgeRun = evaluation["runs"].([]any)[0].(map[string]any)
+	if judgeRun["score"] != nil || judgeRun["judge_reason"] != nil || judgeRun["judge_error"] == nil || judgeRun["matched"] != false {
+		t.Fatalf("invalid judge run = %#v", judgeRun)
+	}
+	code, body = doJSON(t, admin, http.MethodPost, "/api/v1/assets/"+assetID+"/evaluation-runs/"+evaluation["group_id"].(string)+"/quality-score", map[string]any{
+		"model_service_id": serviceIDs[0],
+	})
+	if code != http.StatusBadRequest || body["code"] != "EVALUATION_JUDGE_RUNS_NOT_FOUND" ||
+		body["reason"] != "no-ai-review-runs-found-for-this-model-service" {
+		t.Fatalf("no judge runs response = %d %#v", code, body)
+	}
+
+	var candidateID string
+	var qualityScore float64
+	if err := env.pool.QueryRow(t.Context(), `
+		SELECT id, quality_score::float8 FROM model_candidates
+		WHERE model_service_id = $1 AND upstream_model = 'mock-0' AND retired_at IS NULL
+	`, serviceIDs[0]).Scan(&candidateID, &qualityScore); err != nil {
+		t.Fatal(err)
+	}
+	if qualityScore != 0.8 {
+		t.Fatalf("quality score before apply = %v", qualityScore)
+	}
+	code, body = doJSON(t, admin, http.MethodPost, "/api/v1/assets/"+assetID+"/evaluation-runs/"+goodGroupID+"/quality-score", map[string]any{
+		"model_service_id": serviceIDs[0],
+	})
+	assertAssetStatus(t, code, body, http.StatusOK)
+	applyResult := assetDataMap(t, body)
+	if applyResult["updated_candidates"].(float64) != 1 || applyResult["unresolved_runs"].(float64) != 0 {
+		t.Fatalf("quality score apply = %#v", applyResult)
+	}
+	if err := env.pool.QueryRow(t.Context(), `SELECT quality_score::float8 FROM model_candidates WHERE id = $1`, candidateID).Scan(&qualityScore); err != nil {
+		t.Fatal(err)
+	}
+	if qualityScore != 1 {
+		t.Fatalf("quality score after apply = %v", qualityScore)
+	}
+	var auditCount int
+	if err := env.pool.QueryRow(t.Context(), `SELECT count(*) FROM audit_events WHERE action = 'model_candidate.quality_score_updated' AND resource_id = $1`, candidateID).Scan(&auditCount); err != nil {
+		t.Fatal(err)
+	}
+	if auditCount != 1 {
+		t.Fatalf("quality score audits = %d, want 1", auditCount)
+	}
+
 	code, body = doJSON(t, admin, http.MethodGet, "/api/v1/evaluation-sets", nil)
 	assertAssetStatus(t, code, body, http.StatusOK)
 	overviews := body["data"].([]any)
-	if len(overviews) != 1 || overviews[0].(map[string]any)["case_count"].(float64) != 2 || overviews[0].(map[string]any)["accuracy"].(float64) != 1 {
+	if len(overviews) != 2 {
 		t.Fatalf("evaluation overviews = %#v", overviews)
+	}
+	var basicOverview map[string]any
+	for _, item := range overviews {
+		if item.(map[string]any)["id"] == setID {
+			basicOverview = item.(map[string]any)
+		}
+	}
+	if basicOverview == nil || basicOverview["case_count"].(float64) != 2 || basicOverview["accuracy"].(float64) != 1 {
+		t.Fatalf("basic evaluation overview = %#v", basicOverview)
 	}
 	code, body = doJSON(t, admin, http.MethodPatch, "/api/v1/assets/"+assetID+"/evaluation-sets/"+setID, map[string]any{
 		"name": "Basic quality updated", "description": "governance edit",

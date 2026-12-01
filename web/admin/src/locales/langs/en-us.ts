@@ -745,6 +745,25 @@ const local: App.I18n.Schema = {
     'use-the-template-s-bound': 'Use the template’s bound model by default',
     'match-rate': 'Match rate',
     'average-latency': 'Average latency',
+    judgeEvaluation: {
+      aiReview: 'AI review',
+      criteria: 'Review criteria',
+      criteriaDescription: 'The judge model gives a 1-5 score and reason according to these criteria.',
+      judgeModelDescription: 'This model scores each output from 1 to 5 according to the review criteria.',
+      criteriaPlaceholder: 'Describe review criteria; the judge model scores 1-5 and explains the result',
+      score: 'Score',
+      reviewReason: 'Review reason',
+      reviewError: 'Review error',
+      judgeModel: 'Judge model',
+      selectJudgeModel: 'Select a judge model',
+      enterCriteria: 'Enter review criteria for every AI review case',
+      averageScore: 'Average score',
+      judgeCount: 'AI reviews',
+      judgeFailedCount: 'Failed reviews',
+      applyQualityScore: 'Apply as quality score',
+      applyQualityScoreConfirm: 'Update matched candidate quality scores with the normalized average score?',
+      qualityScoreApplied: 'Updated {updated} candidates; {unresolved} runs were unresolved'
+    },
     'template-name': 'Template name',
     test: 'Test',
     evaluate: 'Evaluate',
@@ -1127,6 +1146,9 @@ const local: App.I18n.Schema = {
     result: 'Result',
     details: 'Details',
     'audit-log': 'Audit log',
+    auditExport: {
+      exportCsv: 'Export CSV'
+    },
     changes: 'Changes',
     field: 'Field',
     'raw-snapshot': 'Raw data',
@@ -1399,7 +1421,7 @@ const local: App.I18n.Schema = {
     'hong-kong-dollar-hkd': 'Hong Kong Dollar (HKD)',
     'new-taiwan-dollar-twd': 'New Taiwan Dollar (TWD)',
     'korean-won-krw': 'Korean Won (KRW)',
-    // 以下两条是带字面花括号的示例内容,花括号必须写成 vue-i18n 的字面量插值,否则消息编译失败。
+    // 以下两条是带字面花括号的示例内容,花括号必须写成 vue-i18n 的字面量插值,否则消息编译失败。,
     'name-john-doe-age-30': "{'{'}\n  \"name\": \"John Doe\",\n  \"age\": 30,\n  \"tags\": [\"Key account\"]\n{'}'}",
     'answer-the-question-using-the':
       "Answer the question using the known information.\n\nUser question: {'{{'} .question {'}}'}",
@@ -2141,7 +2163,36 @@ const local: App.I18n.Schema = {
     'alert-delivery-pending': 'Pending',
     'alert-delivery-sent': 'Sent',
     'alert-delivery-failed': 'Failed',
+    alertImChannels: {
+      'name-required': 'Enter the channel name',
+      'type-dingtalk': 'DingTalk robot',
+      'type-feishu': 'Feishu robot',
+      'type-wecom': 'WeCom robot',
+      'type-slack': 'Slack',
+      'bot-webhook-target': 'Bot webhook URL',
+      'target-placeholder-dingtalk': 'https://oapi.dingtalk.com/robot/send?access_token=...',
+      'target-placeholder-feishu': 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
+      'target-placeholder-wecom': 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...',
+      'target-placeholder-slack': 'https://hooks.slack.com/services/...',
+      'target-required': 'Enter the target address',
+      'target-url-invalid': 'The bot webhook URL must start with http:// or https://',
+      'signing-secret': 'Signing secret',
+      'signing-secret-hint': 'Optional. Without signing, the robot security settings must use a custom keyword that contains Omniflux.',
+      'secret-keep-placeholder': 'Leave blank to keep the existing signing secret'
+    },
     'not-configured': 'Not configured',
+    costAlerts: {
+      forecastTitle: 'Budget forecast alert',
+      forecastDescription: 'Projects at the current spend rate and alerts when the window will exceed {percent}% of the budget.',
+      forecastPercentLabel: 'Forecast threshold',
+      forecastPercentSuffix: '% (50-200)',
+      forecastEvent: 'Budget forecast exceeded',
+      anomalyTitle: 'Cost anomaly alert',
+      anomalyDescription: "Alerts when today's cost reaches {multiplier} times the average active-day cost of the prior 7 days, is at least the minimum amount, and is calculated separately by currency.",
+      anomalyMultiplierLabel: 'Multiplier',
+      anomalyMinAmountLabel: 'Minimum amount',
+      anomalyEvent: 'Cost anomaly'
+    }
   }
 };
 

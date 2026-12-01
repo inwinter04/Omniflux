@@ -15,15 +15,27 @@ import {
   formatTime
 } from '@/utils/admin-status';
 import type { AuditSnapshotRow } from '@/utils/admin-status';
-import { fetchAssetDetail, fetchAuditEventDetail, fetchModelCandidate, fetchAuditEvents } from '@/service/api';
+import {
+  exportAuditEvents,
+  fetchAssetDetail,
+  fetchAuditEventDetail,
+  fetchModelCandidate,
+  fetchAuditEvents
+} from '@/service/api';
 import { $t } from '@/locales';
+import { usePermission } from '@/hooks/common/permission';
 
 defineOptions({
   name: 'ObservabilityAudit'
 });
 
 const router = useRouter();
+const { has } = usePermission();
+const canExport = computed(() => has('audit:read'));
 const loading = ref(true);
+const exporting = ref(false);
+// exportFilters 保存最近一次列表请求实际使用的筛选,导出不能读取还没点查询的表单值。
+const exportFilters = ref<Api.Management.AuditEventFilters>({});
 const records = ref<Api.Management.AuditEvent[]>([]);
 const total = ref(0);
 const page = ref(1);
@@ -336,19 +348,25 @@ const columns = computed<DataTableColumns<Api.Management.AuditEvent>>(() => [
   }
 ]);
 
+function auditFilterParams(): Api.Management.AuditEventFilters {
+  const params: Api.Management.AuditEventFilters = {};
+  if (filters.actor_type) params.actor_type = filters.actor_type;
+  if (filters.action) params.action = filters.action;
+  if (filters.resource_type) params.resource_type = filters.resource_type;
+  if (filters.resource_id.trim()) params.resource_id = filters.resource_id.trim();
+  if (filters.result) params.result = filters.result;
+  if (filterRange.value) {
+    params.start_time = new Date(filterRange.value[0]).toISOString();
+    params.end_time = new Date(filterRange.value[1]).toISOString();
+  }
+  return params;
+}
+
 async function loadData() {
   loading.value = true;
   try {
-    const params: Api.Management.AuditEventFilters = {};
-    if (filters.actor_type) params.actor_type = filters.actor_type;
-    if (filters.action) params.action = filters.action;
-    if (filters.resource_type) params.resource_type = filters.resource_type;
-    if (filters.resource_id.trim()) params.resource_id = filters.resource_id.trim();
-    if (filters.result) params.result = filters.result;
-    if (filterRange.value) {
-      params.start_time = new Date(filterRange.value[0]).toISOString();
-      params.end_time = new Date(filterRange.value[1]).toISOString();
-    }
+    const params = auditFilterParams();
+    exportFilters.value = params;
     const { data, error } = await fetchAuditEvents(page.value, pageSize, params);
     if (!error && data) {
       records.value = data.records;
@@ -356,6 +374,15 @@ async function loadData() {
     }
   } finally {
     loading.value = false;
+  }
+}
+
+async function exportCsv() {
+  exporting.value = true;
+  try {
+    await exportAuditEvents(exportFilters.value);
+  } finally {
+    exporting.value = false;
   }
 }
 
@@ -438,6 +465,9 @@ onMounted(() => {
                 />
               </div>
               <NSpace>
+                <NButton v-if="canExport" :loading="exporting" @click="exportCsv">
+                  {{ $t('business.auditExport.exportCsv') }}
+                </NButton>
                 <NButton type="primary" @click="applyFilters">{{ $t('common.search') }}</NButton>
                 <NButton @click="resetFilters">{{ $t('common.reset') }}</NButton>
               </NSpace>

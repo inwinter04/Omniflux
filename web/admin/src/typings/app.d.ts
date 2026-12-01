@@ -519,7 +519,7 @@ declare namespace App {
           creativity: string;
         };
       };
-      business: Record<string, string>;
+      business: Record<string, string | Record<string, string>>;
       backendError: Record<string, string>;
       form: {
         required: string;
@@ -553,11 +553,13 @@ declare namespace App {
       };
     };
 
-    type GetI18nKey<T extends Record<string, unknown>, K extends keyof T = keyof T> = K extends string
-      ? T[K] extends Record<string, unknown>
-        ? `${K}.${GetI18nKey<T[K]>}`
-        : K
-      : never;
+    type GetI18nValue<K extends string, V> = V extends Record<string, unknown>
+      ? `${K}.${GetI18nKey<V>}`
+      : K;
+
+    type GetI18nKey<T extends Record<string, unknown>, K extends keyof T = keyof T> = {
+      [P in keyof T]: P extends string ? GetI18nValue<P, T[P]> : never;
+    }[keyof T];
 
     type I18nKey = GetI18nKey<Schema>;
 

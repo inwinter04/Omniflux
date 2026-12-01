@@ -732,6 +732,25 @@ const local: App.I18n.Schema = {
     'use-the-template-s-bound': '默认使用模板绑定模型',
     'match-rate': '匹配率',
     'average-latency': '平均耗时',
+    judgeEvaluation: {
+      aiReview: 'AI 评审',
+      criteria: '评分标准',
+      criteriaDescription: '评审模型将按评分标准给出 1-5 分和理由。',
+      judgeModelDescription: '由该模型按评分标准为每个输出打 1–5 分。',
+      criteriaPlaceholder: '描述评分标准，评审模型按 1-5 分打分并说明理由',
+      score: '得分',
+      reviewReason: '评审理由',
+      reviewError: '评审错误',
+      judgeModel: '评审模型',
+      selectJudgeModel: '请选择评审模型',
+      enterCriteria: '请填写每个 AI 评审用例的评分标准',
+      averageScore: '平均得分',
+      judgeCount: 'AI 评审数',
+      judgeFailedCount: '评审失败数',
+      applyQualityScore: '应用为质量分',
+      applyQualityScoreConfirm: '将本次命中的候选模型质量分更新为归一化平均得分？',
+      qualityScoreApplied: '已更新 {updated} 个候选，{unresolved} 条运行未解析'
+    },
     'template-name': '模板名称',
     test: '测试',
     evaluate: '评估',
@@ -1098,6 +1117,9 @@ const local: App.I18n.Schema = {
     result: '结果',
     details: '详情',
     'audit-log': '审计日志',
+    auditExport: {
+      exportCsv: '导出 CSV'
+    },
     changes: '变更内容',
     field: '字段',
     'raw-snapshot': '原始数据',
@@ -1369,7 +1391,7 @@ const local: App.I18n.Schema = {
     'hong-kong-dollar-hkd': '港币（HKD）',
     'new-taiwan-dollar-twd': '新台币（TWD）',
     'korean-won-krw': '韩元（KRW）',
-    // 以下两条是带字面花括号的示例内容,花括号必须写成 vue-i18n 的字面量插值,否则消息编译失败。
+    // 以下两条是带字面花括号的示例内容,花括号必须写成 vue-i18n 的字面量插值,否则消息编译失败。,
     'name-john-doe-age-30': "{'{'}\n  \"name\": \"张三\",\n  \"age\": 30,\n  \"tags\": [\"重要客户\"]\n{'}'}",
     'answer-the-question-using-the': "请根据已知信息回答问题。\n\n用户问题：{'{{'} .question {'}}'}",
     'variables-you-can-also-continue-1cevi35': '个变量，没有变量也可以继续。',
@@ -2103,7 +2125,36 @@ const local: App.I18n.Schema = {
     'alert-delivery-pending': '待投递',
     'alert-delivery-sent': '已投递',
     'alert-delivery-failed': '投递失败',
+    alertImChannels: {
+      'name-required': '请输入渠道名称',
+      'type-dingtalk': '钉钉机器人',
+      'type-feishu': '飞书机器人',
+      'type-wecom': '企业微信机器人',
+      'type-slack': 'Slack',
+      'bot-webhook-target': '机器人 Webhook 地址',
+      'target-placeholder-dingtalk': 'https://oapi.dingtalk.com/robot/send?access_token=...',
+      'target-placeholder-feishu': 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
+      'target-placeholder-wecom': 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...',
+      'target-placeholder-slack': 'https://hooks.slack.com/services/...',
+      'target-required': '请输入目标地址',
+      'target-url-invalid': '机器人 Webhook 地址必须以 http:// 或 https:// 开头',
+      'signing-secret': '加签密钥',
+      'signing-secret-hint': '可选。不填加签时，需要在机器人安全设置中使用自定义关键词，且关键词包含 Omniflux。',
+      'secret-keep-placeholder': '留空保留现有加签密钥'
+    },
     'not-configured': '未配置',
+    costAlerts: {
+      forecastTitle: '预计超支告警',
+      forecastDescription: '按当前消耗速度推算，窗口结束时会超过预算的 {percent}%。',
+      forecastPercentLabel: '预计超支阈值',
+      forecastPercentSuffix: '%（50-200）',
+      forecastEvent: '预算预计超支',
+      anomalyTitle: '成本异常告警',
+      anomalyDescription: '当日成本达到近 7 天有消耗各日均成本的 {multiplier} 倍，且不低于最小金额，按币种分别计算。',
+      anomalyMultiplierLabel: '异常倍数',
+      anomalyMinAmountLabel: '最小金额',
+      anomalyEvent: '成本异常'
+    }
   }
 };
 

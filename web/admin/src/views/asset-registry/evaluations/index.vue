@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, h, onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
-import { NButton, NInput, NPopconfirm, NSelect, NSpace, NTag } from 'naive-ui';
+import { NButton, NInput, NPopconfirm, NSelect, NSpace, NTag, NText } from 'naive-ui';
 import type { DataTableColumns } from 'naive-ui';
 import { formatTime } from '@/utils/admin-status';
 import { formatCurrency } from '@/utils/currency';
@@ -11,6 +11,7 @@ import {
   fetchAssets,
   fetchCreatePromptEvaluationSet,
   fetchDeletePromptEvaluationSet,
+  fetchApplyEvaluationQualityScore,
   fetchEvaluatePrompt,
   fetchModelServices,
   fetchPromptEvaluationSets,
@@ -24,12 +25,13 @@ defineOptions({ name: 'AssetRegistryEvaluations' });
 
 const { has } = usePermission();
 const canManage = computed(() => has('evaluation:manage'));
+const canApplyQuality = computed(() => has('evaluation:read') && has('model_service:manage'));
 
 interface CaseDraft {
   id?: string;
   input: Record<string, unknown>;
   inputText: string;
-  match_type: 'exact' | 'contains' | 'regex';
+  match_type: 'exact' | 'contains' | 'regex' | 'judge';
   expected: string;
 }
 
@@ -49,9 +51,12 @@ const selectedID = ref<string | null>(null);
 const selectedDetail = ref<Api.Management.EvaluationSet | null>(null);
 const selectedVersionID = ref<string | null>(null);
 const selectedModelIDs = ref<string[]>([]);
+const selectedJudgeModelID = ref<string | null>(null);
 const versionOptions = ref<{ label: string; value: string }[]>([]);
 const runs = ref<Api.Management.PromptRun[]>([]);
 const summary = ref<Api.Management.EvaluationSummary | null>(null);
+const modelServiceScores = ref<Api.Management.ModelServiceScore[]>([]);
+const evaluationGroupID = ref<string | null>(null);
 const runCosts = computed(() => {
   const totals = new Map<string, number>();
   for (const run of runs.value) {
@@ -71,13 +76,15 @@ const selected = computed(() => overviews.value.find(item => item.id === selecte
 const modelOptions = computed(() =>
   models.value.filter(item => item.status === 'active').map(item => ({ label: item.name, value: item.id }))
 );
+const hasJudgeCases = computed(() => selectedDetail.value?.cases.some(item => item.match_type === 'judge') ?? false);
 const assetOptions = computed(() =>
   assets.value.filter(item => item.status !== 'archived').map(item => ({ label: item.name, value: item.id }))
 );
 const matchOptions = computed(() => [
   { label: $t('business.exact-match'), value: 'exact' },
   { label: $t('business.contains'), value: 'contains' },
-  { label: $t('business.regex-match'), value: 'regex' }
+  { label: $t('business.regex-match'), value: 'regex' },
+  { label: $t('business.judgeEvaluation.aiReview'), value: 'judge' }
 ]);
 
 const overviewColumns = computed<DataTableColumns<Api.Management.EvaluationSetOverview>>(() => [
@@ -182,17 +189,27 @@ const caseColumns = computed<DataTableColumns<CaseDraft>>(() => [
           )
   },
   {
-    title: $t('business.expected-content'),
+    title: hasJudgeCases.value ? $t('business.judgeEvaluation.criteria') : $t('business.expected-content'),
     key: 'expected',
     minWidth: 220,
-    render: row =>
-      h(NInput, {
+    render: row => {
+      const input = h(NInput, {
         value: row.expected,
         type: 'textarea',
         rows: 5,
         readonly: !editing.value,
+        placeholder:
+          row.match_type === 'judge' ? $t('business.judgeEvaluation.criteriaPlaceholder') : undefined,
         'onUpdate:value': value => (row.expected = value)
-      })
+      });
+      if (row.match_type !== 'judge') return input;
+      return h('div', { class: 'space-y-4px' }, [
+        input,
+        h(NText, { depth: 3, class: 'block text-xs' }, {
+          default: () => $t('business.judgeEvaluation.criteriaDescription')
+        })
+      ]);
+    }
   },
   {
     title: '',
@@ -239,6 +256,26 @@ const runColumns = computed<DataTableColumns<Api.Management.PromptRun>>(() => [
     render: row => (row.matched === null ? '-' : row.matched ? $t('business.passed') : $t('business.failed-fta53'))
   },
   {
+    title: $t('business.judgeEvaluation.score'),
+    key: 'score',
+    width: 90,
+    render: row => (row.judge_run_id === null || row.score === null ? '-' : `${row.score} / 5`)
+  },
+  {
+    title: $t('business.judgeEvaluation.reviewReason'),
+    key: 'judge_reason',
+    minWidth: 220,
+    ellipsis: { tooltip: true },
+    render: row => row.judge_reason ?? '-'
+  },
+  {
+    title: $t('business.judgeEvaluation.reviewError'),
+    key: 'judge_error',
+    minWidth: 180,
+    ellipsis: { tooltip: true },
+    render: row => row.judge_error ?? '-'
+  },
+  {
     title: $t('business.tokens'),
     key: 'tokens',
     width: 110,
@@ -256,6 +293,44 @@ const runColumns = computed<DataTableColumns<Api.Management.PromptRun>>(() => [
     width: 100,
     render: row => `${row.total_ms} ms`
   }
+]);
+
+const serviceScoreColumns = computed<DataTableColumns<Api.Management.ModelServiceScore>>(() => [
+  {
+    title: $t('business.model-service'),
+    key: 'model_service_name',
+    minWidth: 180,
+    render: row => row.model_service_name
+  },
+  {
+    title: $t('business.judgeEvaluation.averageScore'),
+    key: 'average_score',
+    width: 120,
+    render: row => (row.average_score === null ? '-' : `${row.average_score.toFixed(2)} / 5`)
+  },
+  ...(canApplyQuality.value
+    ? [
+        {
+          title: $t('business.actions'),
+          key: 'actions',
+          width: 165,
+          render: (row: Api.Management.ModelServiceScore) =>
+            row.average_score === null
+              ? null
+              : h(
+                  NPopconfirm,
+                  { onPositiveClick: () => applyQualityScore(row) },
+                  {
+                    trigger: () =>
+                      h(NButton, { size: 'small', type: 'primary' }, {
+                        default: () => $t('business.judgeEvaluation.applyQualityScore')
+                      }),
+                    default: () => $t('business.judgeEvaluation.applyQualityScoreConfirm')
+                  }
+                )
+        }
+      ]
+    : [])
 ]);
 
 onMounted(async () => {
@@ -288,6 +363,9 @@ async function selectSet(id: string) {
   creating.value = false;
   runs.value = [];
   summary.value = null;
+  modelServiceScores.value = [];
+  evaluationGroupID.value = null;
+  selectedJudgeModelID.value = null;
   try {
     const current = overviews.value.find(item => item.id === id);
     if (!current) return;
@@ -348,6 +426,9 @@ function startCreate() {
   editing.value = true;
   runs.value = [];
   summary.value = null;
+  modelServiceScores.value = [];
+  evaluationGroupID.value = null;
+  selectedJudgeModelID.value = null;
   versionOptions.value = [];
   selectedVersionID.value = null;
   form.value = {
@@ -400,7 +481,11 @@ async function save() {
       return;
     }
     if (!item.expected) {
-      window.$message?.warning($t('business.enter-expected-content-for-every'));
+      window.$message?.warning(
+        item.match_type === 'judge'
+          ? $t('business.judgeEvaluation.enterCriteria')
+          : $t('business.enter-expected-content-for-every')
+      );
       return;
     }
     cases.push({
@@ -464,21 +549,46 @@ async function removeSet() {
 
 async function runEvaluation() {
   if (!selected.value || !selectedVersionID.value) return;
+  if (hasJudgeCases.value && !selectedJudgeModelID.value) {
+    window.$message?.warning($t('business.judgeEvaluation.selectJudgeModel'));
+    return;
+  }
   running.value = true;
   try {
     const { data, error } = await fetchEvaluatePrompt(selected.value.asset_id, {
       version_id: selectedVersionID.value,
       evaluation_set_id: selected.value.id,
-      model_service_ids: selectedModelIDs.value.length ? selectedModelIDs.value : undefined
+      model_service_ids: selectedModelIDs.value.length ? selectedModelIDs.value : undefined,
+      judge_model_service_id:
+        hasJudgeCases.value && selectedJudgeModelID.value ? selectedJudgeModelID.value : undefined
     });
     if (!error && data) {
+      evaluationGroupID.value = data.group_id;
       runs.value = data.runs;
       summary.value = data.summary;
+      modelServiceScores.value = data.model_service_scores;
       await reloadList();
       window.$message?.success($t('business.evaluation-completed'));
     }
   } finally {
     running.value = false;
+  }
+}
+
+async function applyQualityScore(row: Api.Management.ModelServiceScore) {
+  if (!selected.value || !evaluationGroupID.value) return;
+  const { data } = await fetchApplyEvaluationQualityScore(
+    selected.value.asset_id,
+    evaluationGroupID.value,
+    row.model_service_id
+  );
+  if (data) {
+    window.$message?.success(
+      $t('business.judgeEvaluation.qualityScoreApplied', {
+        updated: data.updated_candidates,
+        unresolved: data.unresolved_runs
+      })
+    );
   }
 }
 
@@ -580,7 +690,7 @@ function accuracyText(value: number | null) {
           <!-- 运行评估会调用模型并产生运行记录,只读角色只能查看已有结果。 -->
           <template v-if="canManage">
             <NDivider title-placement="left">{{ $t('business.run-evaluation') }}</NDivider>
-            <NGrid cols="1 700:2" :x-gap="16">
+            <NGrid cols="1 700:3" :x-gap="16">
               <NFormItemGi :label="$t('business.template-version')" :show-feedback="false">
                 <NSelect v-model:value="selectedVersionID" :options="versionOptions" />
               </NFormItemGi>
@@ -592,6 +702,15 @@ function accuracyText(value: number | null) {
                   :options="modelOptions"
                   :placeholder="$t('business.use-the-template-s-bound')"
                 />
+              </NFormItemGi>
+              <NFormItemGi
+                v-if="hasJudgeCases"
+                required
+                :label="$t('business.judgeEvaluation.judgeModel')"
+                :show-feedback="false"
+              >
+                <NSelect v-model:value="selectedJudgeModelID" :options="modelOptions" />
+                <NText depth="3" class="mt-4px block text-xs">{{ $t('business.judgeEvaluation.judgeModelDescription') }}</NText>
               </NFormItemGi>
             </NGrid>
             <NButton
@@ -610,6 +729,15 @@ function accuracyText(value: number | null) {
               <NStatistic :label="$t('business.match-rate')" :value="`${(summary.accuracy * 100).toFixed(1)}%`" />
               <NStatistic :label="$t('business.average-latency')" :value="`${summary.average_latency_ms} ms`" />
               <NStatistic
+                :label="$t('business.judgeEvaluation.averageScore')"
+                :value="summary.average_score === null ? '-' : summary.average_score.toFixed(2)"
+              />
+              <NStatistic :label="$t('business.judgeEvaluation.judgeCount')" :value="summary.judge_count" />
+              <NStatistic
+                :label="$t('business.judgeEvaluation.judgeFailedCount')"
+                :value="summary.judge_failed_count"
+              />
+              <NStatistic
                 v-for="item in runCosts"
                 :key="item.currency"
                 :label="$t('business.totalCostCurrency', { currency: item.currency })"
@@ -617,13 +745,26 @@ function accuracyText(value: number | null) {
               />
             </NSpace>
           </NCard>
+          <NCard
+            v-if="modelServiceScores.length"
+            :title="$t('business.judgeEvaluation.averageScore')"
+            size="small"
+            class="mb-12px"
+          >
+            <NDataTable
+              :columns="serviceScoreColumns"
+              :data="modelServiceScores"
+              size="small"
+              :bordered="false"
+            />
+          </NCard>
           <NDataTable
             v-if="runs.length"
             :columns="runColumns"
             :data="runs"
             size="small"
             :bordered="false"
-            :scroll-x="800"
+            :scroll-x="1300"
           />
         </template>
       </NSpin>

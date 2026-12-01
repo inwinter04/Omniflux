@@ -154,13 +154,17 @@ Creation and responses include `soft_threshold_percent` (1-99; send `null` to cl
 | `GET /api/v1/alerts/rules` | Get the organization's effective alert rules (defaults before first save) |
 | `PATCH /api/v1/alerts/rules` | Update the alert-rule snapshot and write an audit record |
 | `GET /api/v1/alerts/channels` | List alert channels; secrets are never returned |
-| `POST /api/v1/alerts/channels` | Create an Email or Webhook channel |
+| `POST /api/v1/alerts/channels` | Create an Email, Webhook, DingTalk, Feishu, WeCom, or Slack channel |
 | `PATCH /api/v1/alerts/channels/{id}` | Update a channel; omitting the secret keeps it, and an empty string clears it |
 | `DELETE /api/v1/alerts/channels/{id}` | Delete a channel and its outbox rows |
 | `POST /api/v1/alerts/channels/{id}/test` | Make a real delivery attempt and return sanitized failure details |
 | `GET /api/v1/alerts/deliveries` | List the latest 100 sanitized delivery records |
 
-`channel_type` accepts only `email` and `webhook`. An Email target can contain comma-separated valid addresses; a Webhook target must be an HTTP/HTTPS URL. Webhook secrets are encrypted at rest, and the API exposes only `has_secret`.
+`channel_type` accepts `email`, `webhook`, `dingtalk`, `feishu`, `wecom`, and `slack`. An Email target can contain comma-separated valid addresses; the other channel types require an HTTP/HTTPS bot webhook URL. A signing secret is available only for `webhook`, `dingtalk`, and `feishu`; `wecom` and `slack` reject a non-empty secret with `400 ALERT_CHANNEL_SECRET_UNSUPPORTED`. Secrets are encrypted at rest, and the API exposes only `has_secret`. Unsigned DingTalk and Feishu bots must use a custom keyword on the bot side, and that keyword must contain `Omniflux`.
+
+Alert rules support `cost_anomaly_enabled` (default `false`), `cost_anomaly_multiplier` (default `3.0`, range 1.1-100), `cost_anomaly_min_amount` (default `1`, range >=0), `budget_forecast_enabled` (default `true`), and `budget_forecast_percent` (default `100`, range 50-200). Omitting a field on PATCH preserves its value. Validation failures return `code=ALERT_RULES_INVALID` with `cost-anomaly-multiplier-must-be-between-1.1-and-100`, `cost-anomaly-min-amount-must-be-non-negative`, or `budget-forecast-percent-must-be-between-50-and-200`.
+
+Two new events are available: `budget.forecast_exceeded` and `cost.anomaly_detected`, both with `warning` severity. Budget forecast detection considers active budget windows and uses the same enforcement amount as budget checks (`spent_amount + reserved_amount`). It notifies when `elapsed >= 10%` and `projected = used / elapsed` reaches `limit * budget_forecast_percent / 100`; one notification is deduplicated per window and UTC day. Cost anomaly detection is evaluated independently by organization and `cost_currency`, without FX conversion. It notifies when today's UTC successful-usage cost reaches the minimum amount and the average of the prior 7 complete UTC days with positive cost multiplied by the configured multiplier; at least 3 positive baseline days are required, and one notification is deduplicated per organization, currency, and UTC day. Metadata contains the evaluated amounts, thresholds, and the top three projects and model services by today's cost.
 
 ## Model Access
 
@@ -279,6 +283,7 @@ Asset types are `prompt_template` and `agent`. Assets are always isolated by org
 | `PATCH /api/v1/assets/{id}/evaluation-sets/{setID}` | Edit an evaluation set's name, description, and full case set |
 | `GET /api/v1/evaluation-sets` | Organization-level evaluation set governance list, including owning template, run count, match rate, and latest run |
 | `POST /api/v1/assets/{id}/evaluate` | Batch-run an evaluation set and output a summary of match rate, cost, and latency |
+| `POST /api/v1/assets/{id}/evaluation-runs/{groupID}/quality-score` | Apply the AI review average score for a model service in an evaluation group to matched candidate quality scores |
 | `GET /api/v1/assets/{id}/grants` | List effective grants |
 | `POST /api/v1/assets/{id}/grants` | Add or update organization/department/project grants |
 | `DELETE /api/v1/assets/{id}/grants/{grantID}` | Revoke a grant |
@@ -289,7 +294,7 @@ An Agent configuration includes `prompt_template_id`, `prompt_version_id`, `mode
 
 Model debugging uses the existing model service routing, fallback, timeout, and price configuration. A single streaming run returns `started/delta/result/error` SSE events; a comparison covers at most 4 models. Run records store the version, tokens, cost, latency, provider, schema validation, and errors. `output_schema` is a standard JSON Schema with external references disallowed; model output is validated again on the server.
 
-Batch evaluation supports three deterministic rules, `exact`, `contains`, and `regex`, with at most 50 cases and 4 models per run, and limited execution concurrency. Results can be used to compare match rate, cost, and latency; they do not represent human or model subjective scoring in open-ended semantics.
+Batch evaluation supports the deterministic rules `exact`, `contains`, and `regex` plus `judge` AI review; the evaluation request accepts `judge_model_service_id`, and the response includes score, review reason, review errors, summary scoring, per-service scores, and review-call cost. The write-back endpoint locates candidates by `provider + upstream_model`, applies `score / 5` to `quality_score`, writes an audit event for each candidate, and returns `updated_candidates` and `unresolved_runs`. A run covers at most 50 cases and 4 models with limited execution concurrency. Results can be used to compare match rate, cost, and latency; they do not represent human or model subjective scoring in open-ended semantics.
 
 ## Usage and Audit
 
@@ -300,6 +305,7 @@ Batch evaluation supports three deterministic rules, `exact`, `contains`, and `r
 | `GET /api/v1/usage/trend` | Daily aggregated trend; supports the dimensions overview / model / model service / project / project+application / project+model service / project+model service+application / department+project / department+project+application / department+project+model service / department+project+model service+application / application / API Key / provider / department / status / source / route policy / error type |
 | `GET /api/v1/usage/records/export` | Export usage details as CSV using the current filters (24 columns including `protocol` and `cache_creation_tokens`) |
 | `GET /api/v1/audit-events` | Paginated audit events; supports filtering by identity / action / resource type (exact match) / result / time, and includes the affected resource's name and whether it still exists (`resource_exists`); `action` uses contains matching |
+| `GET /api/v1/audit-events/export` | Export audit events as CSV with `audit:read`; filters match the list endpoint, output columns are fixed as id, created_at, actor_type, actor_name, action, resource_type, resource_id, result, ip_address, user_agent, request_id, before_state, after_state, and the limit is 50,000 rows |
 | `GET /api/v1/audit-events/{id}` | Audit event details |
 
 The audit list returns, for each event, `resource_name` (the name of the affected resource) and `resource_exists` (whether the resource still exists; a soft-deleted API Key counts as nonexistent): if the resource still exists, the current name is used; if deleted, the name recorded in the audit snapshot is used. For grant events, whether the owning model service / asset still exists is what counts. Delete operations write the deleted resource's name into the pre-change snapshot (for budget records, the owning scope and quota), and grant changes record the owning model service or asset.

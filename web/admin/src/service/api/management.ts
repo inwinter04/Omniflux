@@ -360,6 +360,31 @@ export function fetchAuditEvents(page: number, pageSize: number, filters: Api.Ma
   });
 }
 
+/** Export filtered audit events as CSV. */
+export async function exportAuditEvents(filters: Api.Management.AuditEventFilters = {}) {
+  const baseURL = import.meta.env.DEV && import.meta.env.VITE_HTTP_PROXY === 'Y' ? '/proxy-default' : import.meta.env.VITE_SERVICE_BASE_URL;
+  const params = new URLSearchParams();
+  Object.entries(filters).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
+  });
+  const response = await fetch(`${baseURL}/audit-events/export?${params.toString()}`, { credentials: 'include' });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const message = body?.reason
+      ? translateBackendError(body.reason, body.params, body.detail)
+      : $t('backendError.requestFailed');
+    window.$message?.error(message);
+    throw new Error(message);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = 'audit-events.csv';
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
 /** Update project name */
 export function fetchUpdateProject(id: string, params: Api.Management.UpdateProjectParams) {
   return request({ url: `/projects/${id}`, method: 'patch', data: params });
@@ -426,7 +451,7 @@ export function fetchAlertRules() {
 }
 
 /** Update alert rules */
-export function fetchUpdateAlertRules(params: Api.Management.AlertRules) {
+export function fetchUpdateAlertRules(params: Api.Management.UpdateAlertRulesParams) {
   return request<Api.Management.AlertRules>({
     url: '/alerts/rules',
     method: 'patch',
@@ -667,16 +692,21 @@ export function fetchEvaluatePrompt(
     version_id: string;
     evaluation_set_id: string;
     model_service_ids?: string[];
+    judge_model_service_id?: string;
   }
 ) {
-  return request<{
-    group_id: string;
-    runs: Api.Management.PromptRun[];
-    summary: Api.Management.EvaluationSummary;
-  }>({
+  return request<Api.Management.EvaluationRunResult>({
     url: `/assets/${id}/evaluate`,
     method: 'post',
     data: params
+  });
+}
+
+export function fetchApplyEvaluationQualityScore(assetId: string, groupId: string, modelServiceId: string) {
+  return request<Api.Management.ApplyEvaluationQualityScoreResult>({
+    url: `/assets/${assetId}/evaluation-runs/${groupId}/quality-score`,
+    method: 'post',
+    data: { model_service_id: modelServiceId }
   });
 }
 

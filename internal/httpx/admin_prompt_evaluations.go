@@ -1,8 +1,10 @@
 package httpx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -45,16 +47,19 @@ type evaluationCaseOutput struct {
 }
 
 type evaluatePromptRequest struct {
-	VersionID       string   `json:"version_id"`
-	EvaluationSetID string   `json:"evaluation_set_id"`
-	ModelServiceIDs []string `json:"model_service_ids"`
+	VersionID           string   `json:"version_id"`
+	EvaluationSetID     string   `json:"evaluation_set_id"`
+	ModelServiceIDs     []string `json:"model_service_ids"`
+	JudgeModelServiceID string   `json:"judge_model_service_id"`
 }
 
 type evaluationRunTarget struct {
-	SetID     uuid.UUID
-	CaseID    uuid.UUID
-	MatchType string
-	Expected  string
+	SetID          uuid.UUID
+	CaseID         uuid.UUID
+	MatchType      string
+	Expected       string
+	Input          map[string]any
+	JudgeServiceID uuid.UUID
 }
 
 func (d ServerDeps) PromptEvaluationSets(w http.ResponseWriter, r *http.Request) {
@@ -272,6 +277,35 @@ func (d ServerDeps) EvaluatePromptAsset(w http.ResponseWriter, r *http.Request) 
 		adminError(w, http.StatusBadRequest, "EVALUATION_CASE_COUNT_INVALID", "an-evaluation-set-must-contain-1", nil)
 		return
 	}
+	hasJudge := false
+	for _, item := range cases {
+		if item.matchType == "judge" {
+			hasJudge = true
+			break
+		}
+	}
+	var judgeServiceID uuid.UUID
+	if hasJudge {
+		if body.JudgeModelServiceID == "" {
+			adminError(w, http.StatusBadRequest, "EVALUATION_JUDGE_MODEL_REQUIRED", "judge-model-service-is-required-for-ai-review-cases", nil)
+			return
+		}
+		parsedID, parseErr := uuid.Parse(body.JudgeModelServiceID)
+		if parseErr != nil {
+			adminError(w, http.StatusBadRequest, "SERVICE_ID_INVALID", "invalid-model-service-id", nil)
+			return
+		}
+		judgeServiceID = parsedID
+		var count int
+		if err := d.Pool.QueryRow(r.Context(), `SELECT count(*) FROM model_services WHERE id = $1 AND organization_id = $2 AND status = 'active'`, judgeServiceID, principal.OrganizationID).Scan(&count); err != nil {
+			adminError(w, http.StatusInternalServerError, "PROMPT_EVALUATION_FAILED", "evaluation-run-failed", nil)
+			return
+		}
+		if count != 1 {
+			adminError(w, http.StatusBadRequest, "SERVICE_NOT_FOUND", "model-service-does-not-exist-is", nil)
+			return
+		}
+	}
 	type job struct {
 		caseIndex  int
 		serviceID  uuid.UUID
@@ -299,7 +333,10 @@ func (d ServerDeps) EvaluatePromptAsset(w http.ResponseWriter, r *http.Request) 
 			for index := range work {
 				current := jobs[index]
 				item := cases[current.caseIndex]
-				target := &evaluationRunTarget{SetID: setID, CaseID: item.id, MatchType: item.matchType, Expected: item.expected}
+				target := &evaluationRunTarget{
+					SetID: setID, CaseID: item.id, MatchType: item.matchType, Expected: item.expected,
+					Input: item.input, JudgeServiceID: judgeServiceID,
+				}
 				results[index] = d.executePromptRun(r.Context(), principal, groupID, "evaluation", assetID, current.runContext, current.serviceID, target)
 			}
 		}()
@@ -310,11 +347,89 @@ func (d ServerDeps) EvaluatePromptAsset(w http.ResponseWriter, r *http.Request) 
 	close(work)
 	wg.Wait()
 	summary := summarizeEvaluationRuns(results)
+	if hasJudge {
+		var judgeCost float64
+		if err := d.Pool.QueryRow(r.Context(), `
+			SELECT COALESCE(sum(cost), 0) FROM prompt_runs
+			WHERE organization_id = $1 AND group_id = $2
+			  AND id IN (SELECT judge_run_id FROM prompt_runs WHERE organization_id = $1 AND group_id = $2 AND judge_run_id IS NOT NULL)
+		`, principal.OrganizationID, groupID).Scan(&judgeCost); err != nil {
+			adminError(w, http.StatusInternalServerError, "PROMPT_EVALUATION_FAILED", "evaluation-run-failed", nil)
+			return
+		}
+		summary["total_cost"] = summary["total_cost"].(float64) + judgeCost
+	}
+	serviceScores, err := d.evaluationServiceScores(r.Context(), principal.OrganizationID, results)
+	if err != nil {
+		adminError(w, http.StatusInternalServerError, "PROMPT_EVALUATION_FAILED", "failed-to-query-model-services", nil)
+		return
+	}
 	_, _ = d.Pool.Exec(r.Context(), `
 		INSERT INTO audit_events(organization_id, actor_user_id, actor_type, action, resource_type, resource_id, after_state)
 		VALUES ($1,$2,'user','prompt_evaluation.executed','asset',$3,$4)
 	`, principal.OrganizationID, principal.UserID, assetID.String(), auditJSON(map[string]any{"group_id": groupID.String(), "evaluation_set_id": setID.String(), "runs": len(results), "summary": summary}))
-	adminOK(w, map[string]any{"group_id": groupID.String(), "runs": results, "summary": summary})
+	adminOK(w, map[string]any{"group_id": groupID.String(), "runs": results, "summary": summary, "model_service_scores": serviceScores})
+}
+
+// evaluationServiceScores 只统计被测运行的 AI 评审得分,评审调用本身不参与均分。
+func (d ServerDeps) evaluationServiceScores(ctx context.Context, organizationID uuid.UUID, results []promptRunResponse) ([]map[string]any, error) {
+	totals := map[uuid.UUID]float64{}
+	counts := map[uuid.UUID]int{}
+	serviceIDs := []uuid.UUID{}
+	seen := map[uuid.UUID]bool{}
+	for _, item := range results {
+		serviceID, err := uuid.Parse(item.ModelServiceID)
+		if err != nil || seen[serviceID] {
+			continue
+		}
+		seen[serviceID] = true
+		serviceIDs = append(serviceIDs, serviceID)
+	}
+	if len(serviceIDs) == 0 {
+		return []map[string]any{}, nil
+	}
+	names := map[uuid.UUID]string{}
+	rows, err := d.Pool.Query(ctx, `SELECT id, name FROM model_services WHERE organization_id = $1 AND id = ANY($2)`, organizationID, serviceIDs)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		names[id] = name
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, item := range results {
+		if item.EvaluationMatchType != "judge" || item.Score == nil {
+			continue
+		}
+		serviceID, err := uuid.Parse(item.ModelServiceID)
+		if err != nil {
+			continue
+		}
+		totals[serviceID] += *item.Score
+		counts[serviceID]++
+	}
+	scores := []map[string]any{}
+	for _, serviceID := range serviceIDs {
+		var average any
+		if counts[serviceID] > 0 {
+			average = totals[serviceID] / float64(counts[serviceID])
+		}
+		scores = append(scores, map[string]any{
+			"model_service_id":   serviceID.String(),
+			"model_service_name": names[serviceID],
+			"average_score":      average,
+		})
+	}
+	return scores, nil
 }
 
 func validateEvaluationSet(body evaluationSetRequest) error {
@@ -329,7 +444,7 @@ func validateEvaluationSet(body evaluationSetRequest) error {
 			return assetError(http.StatusBadRequest, "EVALUATION_EXPECTED_INVALID", "each-case-needs-expected-content-of")
 		}
 		switch item.MatchType {
-		case "exact", "contains":
+		case "exact", "contains", "judge":
 		case "regex":
 			if len(item.Expected) > 500 {
 				return assetError(http.StatusBadRequest, "EVALUATION_REGEX_TOO_LONG", "regex-cannot-exceed-500-characters")
@@ -363,11 +478,188 @@ func evaluatePromptOutput(matchType, expected, output string) (bool, float64) {
 	return false, 0
 }
 
+type applyEvaluationQualityScoreRequest struct {
+	ModelServiceID string `json:"model_service_id"`
+}
+
+// ApplyEvaluationQualityScore 把一次评估中某个模型服务的 AI 评审均分写回实际命中的候选模型。
+func (d ServerDeps) ApplyEvaluationQualityScore(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.FromContext(r.Context())
+	if !ok || d.requirePermission(w, principal, auth.PermEvaluationRead) != nil {
+		return
+	}
+	if d.requirePermission(w, principal, auth.PermModelServiceManage) != nil {
+		return
+	}
+	assetID, err := parseAssetID(r)
+	if err != nil {
+		writeAssetError(w, err, "EVALUATION_QUALITY_SCORE_APPLY_FAILED", "failed-to-apply-evaluation-quality-score")
+		return
+	}
+	groupID, parseErr := uuid.Parse(chi.URLParam(r, "groupID"))
+	if parseErr != nil {
+		adminError(w, http.StatusBadRequest, "EVALUATION_GROUP_ID_INVALID", "invalid-evaluation-group-id", nil)
+		return
+	}
+	var body applyEvaluationQualityScoreRequest
+	if !d.decodeJSON(w, r, &body) {
+		return
+	}
+	serviceID, parseErr := uuid.Parse(body.ModelServiceID)
+	if parseErr != nil {
+		adminError(w, http.StatusBadRequest, "SERVICE_ID_INVALID", "invalid-model-service-id", nil)
+		return
+	}
+	var scoredRuns int
+	if err := d.Pool.QueryRow(r.Context(), `
+		SELECT count(*) FROM prompt_runs
+		WHERE organization_id = $1 AND asset_id = $2 AND group_id = $3
+		  AND model_service_id = $4 AND judge_run_id IS NOT NULL AND score IS NOT NULL
+	`, principal.OrganizationID, assetID, groupID, serviceID).Scan(&scoredRuns); err != nil {
+		d.Logger.Warn("apply evaluation quality score failed", "error", err)
+		adminError(w, http.StatusInternalServerError, "EVALUATION_QUALITY_SCORE_APPLY_FAILED", "failed-to-apply-evaluation-quality-score", nil)
+		return
+	}
+	if scoredRuns == 0 {
+		adminError(w, http.StatusBadRequest, "EVALUATION_JUDGE_RUNS_NOT_FOUND", "no-ai-review-runs-found-for-this-model-service", nil)
+		return
+	}
+	var evaluationSetID uuid.UUID
+	if err := d.Pool.QueryRow(r.Context(), `
+		SELECT evaluation_set_id FROM prompt_runs
+		WHERE organization_id = $1 AND asset_id = $2 AND group_id = $3
+		  AND model_service_id = $4 AND judge_run_id IS NOT NULL AND score IS NOT NULL
+		LIMIT 1
+	`, principal.OrganizationID, assetID, groupID, serviceID).Scan(&evaluationSetID); err != nil {
+		d.Logger.Warn("apply evaluation quality score failed", "error", err)
+		adminError(w, http.StatusInternalServerError, "EVALUATION_QUALITY_SCORE_APPLY_FAILED", "failed-to-apply-evaluation-quality-score", nil)
+		return
+	}
+	updatedCandidates := 0
+	unresolvedRuns := 0
+	err = pgx.BeginFunc(r.Context(), d.Pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(r.Context(), `
+			SELECT count(*) FROM (
+				SELECT r.id FROM prompt_runs r
+				WHERE r.organization_id = $1 AND r.asset_id = $2 AND r.group_id = $3
+				  AND r.model_service_id = $4 AND r.judge_run_id IS NOT NULL AND r.score IS NOT NULL
+				  AND NOT EXISTS (
+					SELECT 1 FROM model_candidates mc
+					JOIN provider_accounts pa ON pa.id = mc.provider_account_id
+					WHERE mc.model_service_id = r.model_service_id
+					  AND mc.upstream_model = r.upstream_model
+					  AND pa.provider = r.provider
+				  )
+			) unmatched_runs
+		`, principal.OrganizationID, assetID, groupID, serviceID).Scan(&unresolvedRuns); err != nil {
+			return err
+		}
+		rows, err := tx.Query(r.Context(), `
+			SELECT mc.id, mc.quality_score::float8, (AVG(r.score) / 5)::float8
+			FROM prompt_runs r
+			JOIN model_candidates mc
+			  ON mc.model_service_id = r.model_service_id
+			JOIN provider_accounts pa
+			  ON pa.id = mc.provider_account_id
+			WHERE r.organization_id = $1 AND r.asset_id = $2 AND r.group_id = $3
+			  AND r.model_service_id = $4 AND r.judge_run_id IS NOT NULL AND r.score IS NOT NULL
+			  AND mc.upstream_model = r.upstream_model AND pa.provider = r.provider
+			GROUP BY mc.id, mc.quality_score
+			ORDER BY mc.id
+		`, principal.OrganizationID, assetID, groupID, serviceID)
+		if err != nil {
+			return err
+		}
+		type candidateScore struct {
+			id     uuid.UUID
+			before float64
+			after  float64
+		}
+		candidates := []candidateScore{}
+		for rows.Next() {
+			var item candidateScore
+			if err := rows.Scan(&item.id, &item.before, &item.after); err != nil {
+				rows.Close()
+				return err
+			}
+			candidates = append(candidates, item)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, item := range candidates {
+			tag, err := tx.Exec(r.Context(), `
+				UPDATE model_candidates SET quality_score = $2, updated_at = now() WHERE id = $1
+			`, item.id, item.after)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return pgx.ErrNoRows
+			}
+			auditState := map[string]any{
+				"group_id":          groupID.String(),
+				"evaluation_set_id": evaluationSetID,
+				"quality_score":     item.after,
+			}
+			beforeState := map[string]any{
+				"group_id":          groupID.String(),
+				"evaluation_set_id": evaluationSetID,
+				"quality_score":     item.before,
+			}
+			if err := writeAuditEvent(r.Context(), tx, principal.OrganizationID, principal.UserID,
+				"model_candidate.quality_score_updated", "model_candidate", item.id.String(),
+				beforeState, auditState); err != nil {
+				return err
+			}
+			updatedCandidates++
+		}
+		return nil
+	})
+	if err != nil {
+		d.Logger.Warn("apply evaluation quality score failed", "error", err)
+		adminError(w, http.StatusInternalServerError, "EVALUATION_QUALITY_SCORE_APPLY_FAILED", "failed-to-apply-evaluation-quality-score", nil)
+		return
+	}
+	adminOK(w, map[string]any{"updated_candidates": updatedCandidates, "unresolved_runs": unresolvedRuns})
+}
+
+// parseJudgeEvaluation 严格解析评审模型输出:只接受一个完整 JSON 对象,分数必须是不带小数的 1-5。
+func parseJudgeEvaluation(raw string) (float64, string, error) {
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var payload struct {
+		Score  json.Number `json:"score"`
+		Reason *string     `json:"reason"`
+	}
+	if err := decoder.Decode(&payload); err != nil {
+		return 0, "", err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return 0, "", errors.New("expected one JSON object")
+		}
+		return 0, "", err
+	}
+	value, err := payload.Score.Int64()
+	if err != nil || value < 1 || value > 5 {
+		return 0, "", errors.New("score must be an integer from 1 to 5")
+	}
+	if payload.Reason == nil {
+		return 0, "", errors.New("reason is required")
+	}
+	return float64(value), *payload.Reason, nil
+}
+
 func summarizeEvaluationRuns(results []promptRunResponse) map[string]any {
 	total := len(results)
 	successful, matched := 0, 0
 	cost := 0.0
 	latency := 0
+	var judgeScoreTotal float64
+	judgeCount, judgeFailedCount := 0, 0
 	for _, item := range results {
 		if item.Status == "success" {
 			successful++
@@ -377,11 +669,26 @@ func summarizeEvaluationRuns(results []promptRunResponse) map[string]any {
 		}
 		cost += item.Cost
 		latency += item.TotalMS
+		if item.EvaluationMatchType == "judge" {
+			judgeCount++
+			if item.Score == nil {
+				judgeFailedCount++
+			} else {
+				judgeScoreTotal += *item.Score
+			}
+		}
 	}
 	summary := map[string]any{"total": total, "successful": successful, "matched": matched, "total_cost": cost}
 	if total > 0 {
 		summary["accuracy"] = float64(matched) / float64(total)
 		summary["average_latency_ms"] = latency / total
 	}
+	var averageScore any
+	if judgeCount-judgeFailedCount > 0 {
+		averageScore = judgeScoreTotal / float64(judgeCount-judgeFailedCount)
+	}
+	summary["average_score"] = averageScore
+	summary["judge_count"] = judgeCount
+	summary["judge_failed_count"] = judgeFailedCount
 	return summary
 }

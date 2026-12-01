@@ -152,6 +152,7 @@ func runWithContext(parent context.Context) error {
 	alertsService := alerts.NewService(pool, mailer, cfg.MasterKey, logger)
 	gov.SetAlerts(alertsService)
 	alertsService.Start(ctx)
+	alertsService.StartCostDetection(ctx)
 	fxService.Start(ctx)
 	draining := &atomic.Bool{}
 	streams := dataplane.NewStreamTracker()

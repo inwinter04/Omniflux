@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h, onMounted, reactive, ref } from 'vue';
-import { NButton, NCheckbox, NDivider, NSpace, NTabPane, NTabs, NTag, NTooltip, useMessage } from 'naive-ui';
+import { NButton, NCheckbox, NDivider, NForm, NFormItem, NInput, NSelect, NSpace, NSwitch, NTabPane, NTabs, NTag, NTooltip, useMessage } from 'naive-ui';
 import type { DataTableColumns, FormInst, FormRules, SelectOption } from 'naive-ui';
 import { formatTime, resolveAutoGatewayOrigin } from '@/utils/admin-status';
 import {
@@ -83,6 +83,11 @@ const canManageAlerts = computed(() => has('org:manage'));
 const alertRules = reactive<Api.Management.AlertRules>({
   budget_soft_enabled: true,
   budget_hard_enabled: true,
+  budget_forecast_enabled: true,
+  budget_forecast_percent: 100,
+  cost_anomaly_enabled: false,
+  cost_anomaly_multiplier: 3,
+  cost_anomaly_min_amount: 1,
   provider_unhealthy_enabled: true,
   provider_unhealthy_consecutive: 3,
   proxy_failover_enabled: true,
@@ -101,20 +106,77 @@ const channelSubmitting = ref(false);
 const editingChannelID = ref<string | null>(null);
 const clearChannelSecret = ref(false);
 const channelFormInitialTarget = ref('');
+const channelFormRef = ref<FormInst | null>(null);
 const channelForm = reactive({
   name: '',
-  channel_type: 'webhook' as 'email' | 'webhook',
+  channel_type: 'webhook' as Api.Management.AlertChannelType,
   enabled: true,
   target: '',
   secret: ''
 });
+const imChannelTypes = ['dingtalk', 'feishu', 'wecom', 'slack'];
+function supportsChannelSecret(channelType: Api.Management.AlertChannelType) {
+  return channelType === 'webhook' || channelType === 'dingtalk' || channelType === 'feishu';
+}
+function channelTypeText(channelType: Api.Management.AlertChannelType) {
+  const keyByType: Record<
+    Api.Management.AlertChannelType,
+    'business.alert-channel-email' | 'business.alert-channel-webhook' | 'business.alertImChannels.type-dingtalk' | 'business.alertImChannels.type-feishu' | 'business.alertImChannels.type-wecom' | 'business.alertImChannels.type-slack'
+  > = {
+    email: 'business.alert-channel-email',
+    webhook: 'business.alert-channel-webhook',
+    dingtalk: 'business.alertImChannels.type-dingtalk',
+    feishu: 'business.alertImChannels.type-feishu',
+    wecom: 'business.alertImChannels.type-wecom',
+    slack: 'business.alertImChannels.type-slack'
+  };
+  return $t(keyByType[channelType]);
+}
+function channelTargetLabel(channelType: Api.Management.AlertChannelType) {
+  return imChannelTypes.includes(channelType)
+    ? $t('business.alertImChannels.bot-webhook-target')
+    : $t('business.alert-channel-target');
+}
+function channelTargetPlaceholder(channelType: Api.Management.AlertChannelType) {
+  if (channelType === 'dingtalk') return $t('business.alertImChannels.target-placeholder-dingtalk');
+  if (channelType === 'feishu') return $t('business.alertImChannels.target-placeholder-feishu');
+  if (channelType === 'wecom') return $t('business.alertImChannels.target-placeholder-wecom');
+  if (channelType === 'slack') return $t('business.alertImChannels.target-placeholder-slack');
+  return $t('business.alert-channel-target-placeholder');
+}
 const channelTypeOptions = computed(() => [
   { label: $t('business.alert-channel-email'), value: 'email' },
-  { label: $t('business.alert-channel-webhook'), value: 'webhook' }
+  { label: $t('business.alert-channel-webhook'), value: 'webhook' },
+  { label: $t('business.alertImChannels.type-dingtalk'), value: 'dingtalk' },
+  { label: $t('business.alertImChannels.type-feishu'), value: 'feishu' },
+  { label: $t('business.alertImChannels.type-wecom'), value: 'wecom' },
+  { label: $t('business.alertImChannels.type-slack'), value: 'slack' }
 ]);
+const channelFormRules = computed<FormRules>(() => ({
+  name: { required: true, message: $t('business.alertImChannels.name-required'), trigger: ['blur', 'change'] },
+  target: [
+    { required: true, message: $t('business.alertImChannels.target-required'), trigger: ['blur', 'change'] },
+    {
+      validator: (_rule, value: string) =>
+        !imChannelTypes.includes(channelForm.channel_type) || /^https?:\/\/\S+$/i.test(value),
+      message: $t('business.alertImChannels.target-url-invalid'),
+      trigger: ['blur', 'change']
+    }
+  ]
+}));
 const alertRuleCards = computed(() => [
   { key: 'budget_soft_enabled' as keyof Api.Management.AlertRules, title: $t('business.alert-rule-budget-soft'), description: $t('business.alert-rule-budget-soft-description') },
   { key: 'budget_hard_enabled' as keyof Api.Management.AlertRules, title: $t('business.alert-rule-budget-hard'), description: $t('business.alert-rule-budget-hard-description') },
+  {
+    key: 'budget_forecast_enabled' as keyof Api.Management.AlertRules,
+    title: $t('business.costAlerts.forecastTitle'),
+    description: $t('business.costAlerts.forecastDescription', { percent: alertRules.budget_forecast_percent })
+  },
+  {
+    key: 'cost_anomaly_enabled' as keyof Api.Management.AlertRules,
+    title: $t('business.costAlerts.anomalyTitle'),
+    description: $t('business.costAlerts.anomalyDescription', { multiplier: alertRules.cost_anomaly_multiplier })
+  },
   { key: 'provider_unhealthy_enabled' as keyof Api.Management.AlertRules, title: $t('business.alert-rule-provider-unhealthy'), description: $t('business.alert-rule-provider-unhealthy-description') },
   { key: 'proxy_failover_enabled' as keyof Api.Management.AlertRules, title: $t('business.alert-rule-proxy-failover'), description: $t('business.alert-rule-proxy-failover-description') },
   { key: 'circuit_breaker_enabled' as keyof Api.Management.AlertRules, title: $t('business.alert-rule-circuit-breaker'), description: $t('business.alert-rule-circuit-breaker-description') },
@@ -128,12 +190,19 @@ const alertStateText = (state: string) => {
   if (state === 'failed') return $t('business.alert-delivery-failed');
   return $t('business.alert-delivery-pending');
 };
-const alertChannelTagType = (channelType: string) => (channelType === 'webhook' ? 'info' : 'success');
+function alertChannelTagType(channelType: Api.Management.AlertChannelType): 'success' | 'info' | 'warning' {
+  if (channelType === 'webhook') return 'info';
+  if (imChannelTypes.includes(channelType)) return 'warning';
+  return 'success';
+}
+
 
 function alertEventText(eventType: string) {
   switch (eventType) {
     case 'budget.soft_threshold': return $t('business.alert-event-budget-soft');
     case 'budget.hard_exceeded': return $t('business.alert-event-budget-hard');
+    case 'budget.forecast_exceeded': return $t('business.costAlerts.forecastEvent');
+    case 'cost.anomaly_detected': return $t('business.costAlerts.anomalyEvent');
     case 'provider.unhealthy': return $t('business.alert-event-provider-unhealthy');
     case 'proxy.failover': return $t('business.alert-event-proxy-failover');
     case 'circuit_breaker.open': return $t('business.alert-event-circuit-open');
@@ -344,6 +413,11 @@ async function handleSaveAlertRules() {
     const { data, error } = await fetchUpdateAlertRules({
       budget_soft_enabled: alertRules.budget_soft_enabled,
       budget_hard_enabled: alertRules.budget_hard_enabled,
+      budget_forecast_enabled: alertRules.budget_forecast_enabled,
+      budget_forecast_percent: alertRules.budget_forecast_percent,
+      cost_anomaly_enabled: alertRules.cost_anomaly_enabled,
+      cost_anomaly_multiplier: alertRules.cost_anomaly_multiplier,
+      cost_anomaly_min_amount: alertRules.cost_anomaly_min_amount,
       provider_unhealthy_enabled: alertRules.provider_unhealthy_enabled,
       provider_unhealthy_consecutive: alertRules.provider_unhealthy_consecutive,
       proxy_failover_enabled: alertRules.proxy_failover_enabled,
@@ -367,7 +441,7 @@ const alertChannelColumns = computed<DataTableColumns<Api.Management.AlertChanne
     key: 'channel_type',
     width: 100,
     render: row => h(NTag, { size: 'small', bordered: false, type: alertChannelTagType(row.channel_type), round: true }, {
-      default: () => (row.channel_type === 'email' ? $t('business.alert-channel-email') : $t('business.alert-channel-webhook'))
+      default: () => channelTypeText(row.channel_type)
     })
   },
   { title: $t('business.alert-channel-target'), key: 'target', minWidth: 230, ellipsis: { tooltip: true } },
@@ -375,11 +449,11 @@ const alertChannelColumns = computed<DataTableColumns<Api.Management.AlertChanne
     title: $t('business.alert-channel-secret'),
     key: 'has_secret',
     width: 150,
-    render: row => row.channel_type !== 'webhook'
-      ? '-'
-      : h(NTag, { size: 'small', bordered: false, type: row.has_secret ? 'success' : 'default', round: true }, {
+    render: row => supportsChannelSecret(row.channel_type)
+      ? h(NTag, { size: 'small', bordered: false, type: row.has_secret ? 'success' : 'default', round: true }, {
           default: () => (row.has_secret ? $t('business.alert-channel-secret-configured') : $t('business.alert-channel-secret-unconfigured'))
         })
+      : '-'
   },
   {
     title: $t('business.status'),
@@ -422,8 +496,15 @@ function setAlertLowBalanceThreshold(value: number | null) {
   alertRules.upstream_low_balance_threshold = String(value ?? 0);
 }
 
+function handleChannelTypeChange(value: string) {
+  channelForm.channel_type = value as Api.Management.AlertChannelType;
+  channelForm.secret = '';
+  clearChannelSecret.value = false;
+}
+
 function openCreateAlertChannel() {
   editingChannelID.value = null;
+
   channelForm.name = '';
   channelForm.channel_type = 'webhook';
   channelForm.enabled = true;
@@ -447,7 +528,11 @@ function openEditAlertChannel(row: Api.Management.AlertChannel) {
 }
 
 async function handleSaveAlertChannel() {
-  if (!channelForm.name.trim() || !channelForm.target.trim()) return;
+  try {
+    await channelFormRef.value?.validate();
+  } catch {
+    return;
+  }
   channelSubmitting.value = true;
   try {
     const secret = channelForm.secret.trim();
@@ -459,8 +544,10 @@ async function handleSaveAlertChannel() {
         enabled: channelForm.enabled
       };
       if (target !== channelFormInitialTarget.value) patch.target = target;
-      if (clearChannelSecret.value) patch.secret = '';
-      else if (secret) patch.secret = secret;
+      if (supportsChannelSecret(channelForm.channel_type)) {
+        if (clearChannelSecret.value) patch.secret = '';
+        else if (secret) patch.secret = secret;
+      }
       const result = await fetchUpdateAlertChannel(editingChannelID.value, patch);
       error = result.error;
       if (!error) message.success($t('business.alert-channel-updated'));
@@ -471,7 +558,7 @@ async function handleSaveAlertChannel() {
         enabled: channelForm.enabled,
         target: channelForm.target.trim()
       };
-      if (channelForm.channel_type === 'webhook' && secret) payload.secret = secret;
+      if (supportsChannelSecret(channelForm.channel_type) && secret) payload.secret = secret;
       const result = await fetchCreateAlertChannel(payload);
       error = result.error;
       if (!error) message.success($t('business.alert-channel-created'));
@@ -784,6 +871,49 @@ onMounted(loadSettings);
                 <NSwitch v-model:value="alertRules[rule.key]" :disabled="!canManageAlerts" />
               </div>
               <div
+                v-if="rule.key === 'budget_forecast_enabled'"
+                class="mt-10px flex items-center gap-8px text-13px"
+                :class="alertRules.budget_forecast_enabled ? '' : 'opacity-50'"
+              >
+                <span class="whitespace-nowrap">{{ $t('business.costAlerts.forecastPercentLabel') }}</span>
+                <NInputNumber
+                  v-model:value="alertRules.budget_forecast_percent"
+                  :min="50"
+                  :max="200"
+                  :step="1"
+                  :precision="0"
+                  size="small"
+                  class="w-100px"
+                  :disabled="!alertRules.budget_forecast_enabled || !canManageAlerts"
+                />
+                <span class="whitespace-nowrap">{{ $t('business.costAlerts.forecastPercentSuffix') }}</span>
+              </div>
+              <div
+                v-if="rule.key === 'cost_anomaly_enabled'"
+                class="mt-10px flex flex-wrap items-center gap-x-12px gap-y-8px text-13px"
+                :class="alertRules.cost_anomaly_enabled ? '' : 'opacity-50'"
+              >
+                <span class="whitespace-nowrap">{{ $t('business.costAlerts.anomalyMultiplierLabel') }}</span>
+                <NInputNumber
+                  v-model:value="alertRules.cost_anomaly_multiplier"
+                  :min="1.1"
+                  :max="100"
+                  :step="0.1"
+                  :precision="2"
+                  size="small"
+                  class="w-100px"
+                  :disabled="!alertRules.cost_anomaly_enabled || !canManageAlerts"
+                />
+                <span class="whitespace-nowrap">{{ $t('business.costAlerts.anomalyMinAmountLabel') }}</span>
+                <NInputNumber
+                  v-model:value="alertRules.cost_anomaly_min_amount"
+                  :min="0"
+                  size="small"
+                  class="w-110px"
+                  :disabled="!alertRules.cost_anomaly_enabled || !canManageAlerts"
+                />
+              </div>
+              <div
                 v-if="rule.key === 'provider_unhealthy_enabled'"
                 class="mt-10px flex items-center gap-8px text-13px"
                 :class="alertRules.provider_unhealthy_enabled ? '' : 'opacity-50'"
@@ -846,28 +976,37 @@ onMounted(loadSettings);
     </NSpin>
 
     <NModal v-model:show="channelModalVisible" preset="card" :title="editingChannelID ? $t('business.edit-alert-channel') : $t('business.create-alert-channel')" class="w-560px">
-      <NForm label-placement="top">
-        <NFormItem :label="$t('business.name')">
+      <NForm ref="channelFormRef" :model="channelForm" :rules="channelFormRules" label-placement="top">
+        <NFormItem :label="$t('business.name')" path="name">
           <NInput v-model:value="channelForm.name" :placeholder="$t('business.alert-channel-name-placeholder')" />
         </NFormItem>
         <NFormItem :label="$t('business.type')">
-          <NSelect v-model:value="channelForm.channel_type" :options="channelTypeOptions" :disabled="Boolean(editingChannelID)" />
+          <NSelect
+            v-model:value="channelForm.channel_type"
+            :options="channelTypeOptions"
+            :disabled="Boolean(editingChannelID)"
+            @update:value="handleChannelTypeChange"
+          />
         </NFormItem>
-        <NFormItem :label="$t('business.alert-channel-target')">
-          <NInput v-model:value="channelForm.target" :placeholder="$t('business.alert-channel-target-placeholder')" />
+        <NFormItem :label="channelTargetLabel(channelForm.channel_type)" path="target">
+          <NInput v-model:value="channelForm.target" :placeholder="channelTargetPlaceholder(channelForm.channel_type)" />
         </NFormItem>
         <NFormItem :label="$t('business.enable')">
           <NSwitch v-model:value="channelForm.enabled" />
         </NFormItem>
-        <NFormItem v-if="channelForm.channel_type === 'webhook'" :label="$t('business.alert-channel-secret')">
+        <NFormItem
+          v-if="supportsChannelSecret(channelForm.channel_type)"
+          :label="channelForm.channel_type === 'webhook' ? $t('business.alert-channel-secret') : $t('business.alertImChannels.signing-secret')"
+          :feedback="channelForm.channel_type === 'dingtalk' || channelForm.channel_type === 'feishu' ? $t('business.alertImChannels.signing-secret-hint') : undefined"
+        >
           <NInput
             v-model:value="channelForm.secret"
             type="password"
             show-password-on="click"
-            :placeholder="editingChannelID && !clearChannelSecret ? $t('business.alert-channel-secret-keep-placeholder') : $t('business.optional-password')"
+            :placeholder="editingChannelID && !clearChannelSecret ? (channelForm.channel_type === 'webhook' ? $t('business.alert-channel-secret-keep-placeholder') : $t('business.alertImChannels.secret-keep-placeholder')) : $t('business.optional-password')"
           />
         </NFormItem>
-        <NFormItem v-if="channelForm.channel_type === 'webhook' && editingChannelID">
+        <NFormItem v-if="supportsChannelSecret(channelForm.channel_type) && editingChannelID">
           <NCheckbox v-model:checked="clearChannelSecret" class="shrink-0 whitespace-nowrap">
             {{ $t('business.alert-channel-clear-secret') }}
           </NCheckbox>

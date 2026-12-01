@@ -3,9 +3,11 @@ package httpx
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/mail"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,18 +29,28 @@ type alertRulesResponse struct {
 	CircuitBreakerEnabled        bool      `json:"circuit_breaker_enabled"`
 	UpstreamLowBalanceEnabled    bool      `json:"upstream_low_balance_enabled"`
 	UpstreamLowBalanceThreshold  string    `json:"upstream_low_balance_threshold"`
+	CostAnomalyEnabled           bool      `json:"cost_anomaly_enabled"`
+	CostAnomalyMultiplier        float64   `json:"cost_anomaly_multiplier"`
+	CostAnomalyMinAmount         float64   `json:"cost_anomaly_min_amount"`
+	BudgetForecastEnabled        bool      `json:"budget_forecast_enabled"`
+	BudgetForecastPercent        int       `json:"budget_forecast_percent"`
 	UpdatedAt                    time.Time `json:"updated_at"`
 }
 
 type updateAlertRulesRequest struct {
-	BudgetSoftEnabled            *bool   `json:"budget_soft_enabled"`
-	BudgetHardEnabled            *bool   `json:"budget_hard_enabled"`
-	ProviderUnhealthyEnabled     *bool   `json:"provider_unhealthy_enabled"`
-	ProviderUnhealthyConsecutive *int    `json:"provider_unhealthy_consecutive"`
-	ProxyFailoverEnabled         *bool   `json:"proxy_failover_enabled"`
-	CircuitBreakerEnabled        *bool   `json:"circuit_breaker_enabled"`
-	UpstreamLowBalanceEnabled    *bool   `json:"upstream_low_balance_enabled"`
-	UpstreamLowBalanceThreshold  *string `json:"upstream_low_balance_threshold"`
+	BudgetSoftEnabled            *bool    `json:"budget_soft_enabled"`
+	BudgetHardEnabled            *bool    `json:"budget_hard_enabled"`
+	ProviderUnhealthyEnabled     *bool    `json:"provider_unhealthy_enabled"`
+	ProviderUnhealthyConsecutive *int     `json:"provider_unhealthy_consecutive"`
+	ProxyFailoverEnabled         *bool    `json:"proxy_failover_enabled"`
+	CircuitBreakerEnabled        *bool    `json:"circuit_breaker_enabled"`
+	UpstreamLowBalanceEnabled    *bool    `json:"upstream_low_balance_enabled"`
+	UpstreamLowBalanceThreshold  *string  `json:"upstream_low_balance_threshold"`
+	CostAnomalyEnabled           *bool    `json:"cost_anomaly_enabled"`
+	CostAnomalyMultiplier        *float64 `json:"cost_anomaly_multiplier"`
+	CostAnomalyMinAmount         *float64 `json:"cost_anomaly_min_amount"`
+	BudgetForecastEnabled        *bool    `json:"budget_forecast_enabled"`
+	BudgetForecastPercent        *int     `json:"budget_forecast_percent"`
 }
 
 type alertChannelResponse struct {
@@ -109,6 +121,11 @@ func (d ServerDeps) AlertRules(w http.ResponseWriter, r *http.Request) {
 		CircuitBreakerEnabled:        rules.CircuitBreakerEnabled,
 		UpstreamLowBalanceEnabled:    rules.UpstreamLowBalanceEnabled,
 		UpstreamLowBalanceThreshold:  rules.UpstreamLowBalanceThreshold,
+		CostAnomalyEnabled:           rules.CostAnomalyEnabled,
+		CostAnomalyMultiplier:        rules.CostAnomalyMultiplier,
+		CostAnomalyMinAmount:         rules.CostAnomalyMinAmount,
+		BudgetForecastEnabled:        rules.BudgetForecastEnabled,
+		BudgetForecastPercent:        rules.BudgetForecastPercent,
 		UpdatedAt:                    rules.UpdatedAt,
 	})
 }
@@ -153,12 +170,42 @@ func (d ServerDeps) UpdateAlertRules(w http.ResponseWriter, r *http.Request) {
 	if body.UpstreamLowBalanceThreshold != nil {
 		next.UpstreamLowBalanceThreshold = strings.TrimSpace(*body.UpstreamLowBalanceThreshold)
 	}
+	if body.CostAnomalyEnabled != nil {
+		next.CostAnomalyEnabled = *body.CostAnomalyEnabled
+	}
+	if body.CostAnomalyMultiplier != nil {
+		next.CostAnomalyMultiplier = *body.CostAnomalyMultiplier
+	}
+	if body.CostAnomalyMinAmount != nil {
+		next.CostAnomalyMinAmount = *body.CostAnomalyMinAmount
+	}
+	if body.BudgetForecastEnabled != nil {
+		next.BudgetForecastEnabled = *body.BudgetForecastEnabled
+	}
+	if body.BudgetForecastPercent != nil {
+		next.BudgetForecastPercent = *body.BudgetForecastPercent
+	}
 	if next.ProviderUnhealthyConsecutive < 1 {
 		adminError(w, http.StatusBadRequest, "ALERT_RULES_INVALID", "provider-unhealthy-consecutive-must-be-at-least-1", nil)
 		return
 	}
 	if _, err := parseBudgetAmount(next.UpstreamLowBalanceThreshold); err != nil {
 		adminError(w, http.StatusBadRequest, "ALERT_RULES_INVALID", "upstream-low-balance-threshold-must-be-a-non-negative-decimal", nil)
+		return
+	}
+	if math.IsNaN(next.CostAnomalyMultiplier) || math.IsInf(next.CostAnomalyMultiplier, 0) ||
+		next.CostAnomalyMultiplier < 1.1 || next.CostAnomalyMultiplier > 100 {
+		adminError(w, http.StatusBadRequest, "ALERT_RULES_INVALID", "cost-anomaly-multiplier-must-be-between-1.1-and-100", nil)
+		return
+	}
+	minAmount, minErr := parseBudgetAmount(strconv.FormatFloat(next.CostAnomalyMinAmount, 'f', -1, 64))
+	if math.IsNaN(next.CostAnomalyMinAmount) || math.IsInf(next.CostAnomalyMinAmount, 0) ||
+		minErr != nil || minAmount.Sign() < 0 {
+		adminError(w, http.StatusBadRequest, "ALERT_RULES_INVALID", "cost-anomaly-min-amount-must-be-non-negative", nil)
+		return
+	}
+	if next.BudgetForecastPercent < 50 || next.BudgetForecastPercent > 200 {
+		adminError(w, http.StatusBadRequest, "ALERT_RULES_INVALID", "budget-forecast-percent-must-be-between-50-and-200", nil)
 		return
 	}
 	saved, err := d.Alerts.UpdateRules(r.Context(), principal.OrganizationID, next, principal.UserID)
@@ -175,6 +222,11 @@ func (d ServerDeps) UpdateAlertRules(w http.ResponseWriter, r *http.Request) {
 		CircuitBreakerEnabled:        saved.CircuitBreakerEnabled,
 		UpstreamLowBalanceEnabled:    saved.UpstreamLowBalanceEnabled,
 		UpstreamLowBalanceThreshold:  saved.UpstreamLowBalanceThreshold,
+		CostAnomalyEnabled:           saved.CostAnomalyEnabled,
+		CostAnomalyMultiplier:        saved.CostAnomalyMultiplier,
+		CostAnomalyMinAmount:         saved.CostAnomalyMinAmount,
+		BudgetForecastEnabled:        saved.BudgetForecastEnabled,
+		BudgetForecastPercent:        saved.BudgetForecastPercent,
 		UpdatedAt:                    saved.UpdatedAt,
 	})
 }
@@ -231,11 +283,17 @@ func validateAlertChannelTarget(channelType, target string) bool {
 		}
 		return true
 	}
-	if channelType != "webhook" {
-		return false
+	if channelType == "webhook" || channelType == "dingtalk" || channelType == "feishu" ||
+		channelType == "wecom" || channelType == "slack" {
+		parsed, err := url.Parse(target)
+		return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
 	}
-	parsed, err := url.Parse(target)
-	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
+	return false
+}
+
+// alertChannelSecretSupported 表示该渠道机器人支持加签;企业微信和 Slack 官方协议不提供加签参数。
+func alertChannelSecretSupported(channelType string) bool {
+	return channelType == "webhook" || channelType == "dingtalk" || channelType == "feishu"
 }
 
 // CreateAlertChannel stores the target and optionally an encrypted webhook signing secret.
@@ -253,6 +311,10 @@ func (d ServerDeps) CreateAlertChannel(w http.ResponseWriter, r *http.Request) {
 	body.Target = strings.TrimSpace(body.Target)
 	if body.Name == "" || !validateAlertChannelTarget(body.ChannelType, body.Target) {
 		adminError(w, http.StatusBadRequest, "ALERT_CHANNEL_INVALID", "alert-channel-name-or-target-is-invalid", nil)
+		return
+	}
+	if !alertChannelSecretSupported(body.ChannelType) && body.Secret != "" {
+		adminError(w, http.StatusBadRequest, "ALERT_CHANNEL_SECRET_UNSUPPORTED", "secret-is-not-supported-for-this-channel-type", nil)
 		return
 	}
 	channelID := uuid.New()
@@ -314,6 +376,11 @@ func (d ServerDeps) UpdateAlertChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		adminError(w, http.StatusInternalServerError, "ALERT_CHANNEL_UPDATE_FAILED", "failed-to-update-the-alert-channel", nil)
+		return
+	}
+
+	if !alertChannelSecretSupported(channelType) && body.Secret != nil && *body.Secret != "" {
+		adminError(w, http.StatusBadRequest, "ALERT_CHANNEL_SECRET_UNSUPPORTED", "secret-is-not-supported-for-this-channel-type", nil)
 		return
 	}
 

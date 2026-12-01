@@ -1028,18 +1028,13 @@ type auditEventsPage struct {
 	Records  []auditEventResponse `json:"records"`
 }
 
-// AuditEvents 返回当前组织审计事件分页,支持身份/动作/资源/结果/时间筛选。
-func (d ServerDeps) AuditEvents(w http.ResponseWriter, r *http.Request) {
-	principal, ok := auth.FromContext(r.Context())
-	if !ok || d.requirePermission(w, principal, auth.PermAuditRead) != nil {
-		return
-	}
-	page, pageSize := parsePaging(r)
-	offset := (page - 1) * pageSize
-	result := auditEventsPage{Page: page, PageSize: pageSize, Records: []auditEventResponse{}}
+// errInvalidAuditFilters 表示审计筛选参数未通过统一校验。
+var errInvalidAuditFilters = errors.New("invalid audit filter")
 
+// buildAuditFilters 构建审计事件列表和导出共用的组织隔离与筛选条件。
+func buildAuditFilters(r *http.Request, organizationID uuid.UUID) (string, []any, error) {
 	where := []string{"e.organization_id = $1"}
-	args := []any{principal.OrganizationID}
+	args := []any{organizationID}
 	addFilter := func(column, value string, exact bool) {
 		if value == "" {
 			return
@@ -1061,8 +1056,7 @@ func (d ServerDeps) AuditEvents(w http.ResponseWriter, r *http.Request) {
 	if value := strings.TrimSpace(r.URL.Query().Get("start_time")); value != "" {
 		parsed, err := time.Parse(time.RFC3339, value)
 		if err != nil {
-			adminError(w, http.StatusBadRequest, "AUDIT_FILTER_INVALID", "invalid-audit-filter", nil)
-			return
+			return "", nil, errInvalidAuditFilters
 		}
 		args = append(args, parsed)
 		where = append(where, fmt.Sprintf("e.created_at >= $%d", len(args)))
@@ -1070,8 +1064,7 @@ func (d ServerDeps) AuditEvents(w http.ResponseWriter, r *http.Request) {
 	if value := strings.TrimSpace(r.URL.Query().Get("end_time")); value != "" {
 		parsed, err := time.Parse(time.RFC3339, value)
 		if err != nil {
-			adminError(w, http.StatusBadRequest, "AUDIT_FILTER_INVALID", "invalid-audit-filter", nil)
-			return
+			return "", nil, errInvalidAuditFilters
 		}
 		args = append(args, parsed)
 		where = append(where, fmt.Sprintf("e.created_at < $%d", len(args)))
@@ -1080,20 +1073,34 @@ func (d ServerDeps) AuditEvents(w http.ResponseWriter, r *http.Request) {
 		switch value {
 		case "user", "api_key", "system":
 		default:
-			adminError(w, http.StatusBadRequest, "AUDIT_FILTER_INVALID", "invalid-audit-filter", nil)
-			return
+			return "", nil, errInvalidAuditFilters
 		}
 	}
 	if value := strings.TrimSpace(r.URL.Query().Get("result")); value != "" {
 		switch value {
 		case "success", "failure":
 		default:
-			adminError(w, http.StatusBadRequest, "AUDIT_FILTER_INVALID", "invalid-audit-filter", nil)
-			return
+			return "", nil, errInvalidAuditFilters
 		}
 	}
+	return strings.Join(where, " AND "), args, nil
+}
 
-	whereSQL := strings.Join(where, " AND ")
+// AuditEvents 返回当前组织审计事件分页,支持身份/动作/资源/结果/时间筛选。
+func (d ServerDeps) AuditEvents(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.FromContext(r.Context())
+	if !ok || d.requirePermission(w, principal, auth.PermAuditRead) != nil {
+		return
+	}
+	page, pageSize := parsePaging(r)
+	offset := (page - 1) * pageSize
+	result := auditEventsPage{Page: page, PageSize: pageSize, Records: []auditEventResponse{}}
+
+	whereSQL, args, err := buildAuditFilters(r, principal.OrganizationID)
+	if err != nil {
+		adminError(w, http.StatusBadRequest, "AUDIT_FILTER_INVALID", "invalid-audit-filter", nil)
+		return
+	}
 	if err := d.Pool.QueryRow(r.Context(), `
 		SELECT count(*) FROM audit_events e WHERE `+whereSQL, args...).Scan(&result.Total); err != nil {
 		adminError(w, http.StatusInternalServerError, "AUDIT_LIST_FAILED", "failed-to-query-audit-events", nil)

@@ -35,10 +35,10 @@ Omniflux 是一个面向企业的 AI 服务控制平面,用于把分散在多个
 - **会话亲和与智能编排**:连续请求可固定到稳定候选以保护 KV 缓存;`auto_orchestrator` 可按会话阶段在成本与能力档位间弹性编排。
 - **多租户与细粒度权限治理**:组织、部门、项目、应用、用户、自定义权限组预设与节点级 Allow/Deny 微调、访客(`pending`)零权限隔离及 API Key 分层管理。
 - **计量与归因**:按项目、应用、API Key、Provider 和模型归因请求、Token 与成本。
-- **软预算与主动告警**:预算支持软阈值与低成本优选,超限和供应商异常通过 Email/Webhook 事务性通知箱主动投递。
+- **软预算与主动告警**:预算支持软阈值与低成本优选,超限和供应商异常通过 Email/Webhook/钉钉/飞书/企业微信/Slack 事务性通知箱主动投递。
 - **审计与决策留痕**:管理操作、登录事件与 PolicyDecision 可追溯。
 - **可观测性**:提供 liveness/readiness 探针、结构化日志、Prometheus 业务指标和 OpenTelemetry Trace。
-- **企业资产治理**:PromptTemplate 支持不可变版本、发布、回滚、组织/部门/项目授权、Markdown 编辑、真实模型调试、多模型对比、测试集评估与调用审计。
+- **企业资产治理**:PromptTemplate 支持不可变版本、发布、回滚、组织/部门/项目授权、Markdown 编辑、真实模型调试、多模型对比、测试集评估、AI 评审（LLM-as-judge）与调用审计。
 - **Agent 对话运行时**:Agent 固定提示词版本与模型配置,支持多轮会话、流式调试、会话历史、API Key 调用、版本固定、运行记录及 Token/成本/延迟归因。
 - **现代管理台**:基于 Vue 3、TypeScript、Naive UI 和 SoybeanAdmin 的服务端会话管理后台。
 

@@ -154,13 +154,17 @@
 | `GET /api/v1/alerts/rules` | 查询当前组织主动告警规则（未保存前返回生效默认值） |
 | `PATCH /api/v1/alerts/rules` | 更新告警规则快照并写入审计 |
 | `GET /api/v1/alerts/channels` | 查询告警渠道列表；Secret 不回显 |
-| `POST /api/v1/alerts/channels` | 创建 Email 或 Webhook 告警渠道 |
+| `POST /api/v1/alerts/channels` | 创建 Email、Webhook、钉钉、飞书、企业微信或 Slack 告警渠道 |
 | `PATCH /api/v1/alerts/channels/{id}` | 更新渠道；省略 Secret 保留，传空字符串清除 |
 | `DELETE /api/v1/alerts/channels/{id}` | 删除渠道及其 outbox 记录 |
 | `POST /api/v1/alerts/channels/{id}/test` | 执行一次真实投递测试并返回脱敏失败详情 |
 | `GET /api/v1/alerts/deliveries` | 查询最新 100 条脱敏投递记录 |
 
-`channel_type` 仅支持 `email` 和 `webhook`；Email target 可包含逗号分隔的合法邮箱，Webhook target 必须是 HTTP/HTTPS URL。Webhook Secret 加密保存，API 只返回 `has_secret`。
+`channel_type` 支持 `email`、`webhook`、`dingtalk`、`feishu`、`wecom` 和 `slack`。Email target 可包含逗号分隔的合法邮箱；其余渠道 target 必须是 HTTP/HTTPS 机器人 Webhook URL。加签 Secret 仅 `webhook`、`dingtalk`、`feishu` 可用；`wecom` 和 `slack` 传入非空 Secret 返回 `400 ALERT_CHANNEL_SECRET_UNSUPPORTED`。所有 Secret 加密保存，API 只返回 `has_secret`。钉钉和飞书未配置加签时，机器人侧需使用“自定义关键词”，且关键词包含 `Omniflux`。
+
+告警规则支持 `cost_anomaly_enabled`（默认 `false`）、`cost_anomaly_multiplier`（默认 `3.0`，范围 1.1–100）、`cost_anomaly_min_amount`（默认 `1`，范围 >=0）、`budget_forecast_enabled`（默认 `true`）和 `budget_forecast_percent`（默认 `100`，范围 50–200）。PATCH 省略字段时保留原值。校验失败返回 `code=ALERT_RULES_INVALID`，reason 分别是 `cost-anomaly-multiplier-must-be-between-1.1-and-100`、`cost-anomaly-min-amount-must-be-non-negative` 和 `budget-forecast-percent-must-be-between-50-and-200`。
+
+新增 `budget.forecast_exceeded`（severity `warning`）和 `cost.anomaly_detected`（severity `warning`）。预计超支按当前时间落在窗口内的预算计算，已用金额与预算 enforcement 一致（`spent_amount + reserved_amount`）；`elapsed >= 10%` 且 `projected = used / elapsed` 达到 `limit * budget_forecast_percent / 100` 时触发，同一窗口同一 UTC 日期去重。成本异常按组织和 `cost_currency` 独立计算，不做汇率换算；今日 UTC 成功用量成本达到最小金额，且达到此前 7 个完整 UTC 日中成本大于 0 的均值乘数时触发，有效基线日至少 3 天，同一组织/币种/UTC 日期去重。metadata 记录判定金额、阈值和今日成本最高的前 3 个项目与模型服务。
 
 ## 模型接入
 
@@ -304,6 +308,7 @@
 | `PATCH /api/v1/assets/{id}/evaluation-sets/{setID}` | 编辑测试集名称、说明和完整用例集 |
 | `GET /api/v1/evaluation-sets` | 组织级测试集治理列表,含归属模板、运行数、匹配率和最近运行 |
 | `POST /api/v1/assets/{id}/evaluate` | 批量运行测试集并输出匹配率、成本和延迟汇总 |
+| `POST /api/v1/assets/{id}/evaluation-runs/{groupID}/quality-score` | 将评估分组中指定模型服务的 AI 评审均分写回命中的候选质量分 |
 | `GET /api/v1/assets/{id}/grants` | 查询有效授权 |
 | `POST /api/v1/assets/{id}/grants` | 新增或更新组织/部门/项目授权 |
 | `DELETE /api/v1/assets/{id}/grants/{grantID}` | 撤销授权 |
@@ -314,7 +319,7 @@ Agent 配置包含 `prompt_template_id`、`prompt_version_id`、`model_service_i
 
 模型调试使用现有模型服务路由、fallback、超时和价格配置。单次流式运行返回 `started/delta/result/error` SSE 事件;对比一次最多 4 个模型。运行记录保存版本、Token、成本、延迟、Provider、结构校验和错误。`output_schema` 为标准 JSON Schema,禁止外部引用;模型输出会再次在服务端校验。
 
-批量评估支持 `exact`、`contains`、`regex` 三种确定性规则,一次最多 50 个用例、4 个模型,执行并发受限。测试结果可用于比较匹配率、成本和延迟,不代表开放语义下的人工或模型主观评分。
+批量评估支持 `exact`、`contains`、`regex` 三种确定性规则和 `judge` AI 评审;评估请求可传 `judge_model_service_id`,响应包含得分、评审理由、错误、汇总评分、分服务评分和评审调用成本。写回接口按 `provider + upstream_model` 定位候选,`score / 5` 写回 `quality_score`,逐候选写审计,并在响应返回 `updated_candidates` 与 `unresolved_runs`。一次最多 50 个用例、4 个模型,执行并发受限;测试结果可用于比较匹配率、成本和延迟,不代表开放语义下的人工或模型主观评分。
 
 ## 用量与审计
 
@@ -325,6 +330,7 @@ Agent 配置包含 `prompt_template_id`、`prompt_version_id`、`model_service_i
 | `GET /api/v1/usage/trend` | 按天聚合趋势,支持总览/模型/模型服务/项目/项目+应用/项目+模型服务/项目+模型服务+应用/部门+项目/部门+项目+应用/部门+项目+模型服务/部门+项目+模型服务+应用/应用/API Key/供应商/部门/状态/来源/路由策略/错误类型维度 |
 | `GET /api/v1/usage/records/export` | 按当前筛选条件导出用量明细 CSV（24 列，含 `protocol` 与 `cache_creation_tokens`） |
 | `GET /api/v1/audit-events` | 审计事件分页,支持身份/动作/资源类型(精确匹配)/结果/时间筛选,附带受影响资源的名称与是否仍然存在(`resource_exists`);`action` 为包含匹配 |
+| `GET /api/v1/audit-events/export` | 使用 `audit:read` 权限导出审计事件 CSV;筛选参数与列表一致,固定输出 id、created_at、actor_type、actor_name、action、resource_type、resource_id、result、ip_address、user_agent、request_id、before_state、after_state,最多 50000 行 |
 | `GET /api/v1/audit-events/{id}` | 审计事件详情 |
 
 审计列表为每条事件返回 `resource_name`(受影响资源的名称)与 `resource_exists`(资源是否仍然存在,软删除的 API Key 视为不存在):资源仍存在时取当前名称,已删除时取审计快照里记录的名称;授权类事件以所属模型服务 / 资产是否仍在为准。删除类操作会把被删资源的名称写入变更前快照(预算记录所属范围与额度),授权类变更记录所属模型服务或资产。

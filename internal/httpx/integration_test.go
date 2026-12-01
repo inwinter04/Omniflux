@@ -3,15 +3,19 @@ package httpx
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -963,4 +967,193 @@ func TestIntegrationGovernance(t *testing.T) {
 
 func integrationOptionsEqual(left, right integrationOptions) bool {
 	return left.budgetFailOpen == right.budgetFailOpen && slices.Equal(left.trustedProxies, right.trustedProxies)
+}
+
+// auditExportRequest 请求审计导出接口并返回原始响应,便于分别断言 CSV 与标准 JSON 错误。
+func auditExportRequest(t *testing.T, client *http.Client, query url.Values) (int, []byte, http.Header) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, itEnv.base()+"/api/v1/audit-events/export?"+query.Encode(), nil)
+	if err != nil {
+		t.Fatalf("build audit export request: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("audit export request: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read audit export response: %v", err)
+	}
+	return resp.StatusCode, body, resp.Header
+}
+
+// TestIntegrationAuditEventExport 覆盖导出的鉴权、筛选、组织隔离和导出审计。
+func TestIntegrationAuditEventExport(t *testing.T) {
+	env := setupIntegration(t)
+	admin := sessionClient(t, "it-admin@test.local", "it-admin-password-123456")
+
+	t.Run("requires authentication and audit read permission", func(t *testing.T) {
+		code, body, _ := auditExportRequest(t, &http.Client{}, url.Values{})
+		if code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated export status = %d, want 401; body = %s", code, body)
+		}
+		var envelope map[string]any
+		if err := json.Unmarshal(body, &envelope); err != nil {
+			t.Fatalf("unmarshal unauthorized export: %v", err)
+		}
+		if envelope["code"] != "401" || envelope["reason"] != "authentication-required" {
+			t.Fatalf("unauthenticated export error = %v, want authentication required", envelope)
+		}
+
+		code, createResult := doJSON(t, admin, http.MethodPost, "/api/v1/users", map[string]any{
+			"email": "audit-export-viewer@test.local", "password": "viewer123", "role": "viewer",
+		})
+		if code != http.StatusOK {
+			t.Fatalf("create audit export viewer status = %d body = %v", code, createResult)
+		}
+		viewer := sessionClient(t, "audit-export-viewer@test.local", "viewer123")
+		code, body, _ = auditExportRequest(t, viewer, url.Values{})
+		if code != http.StatusForbidden {
+			t.Fatalf("viewer export status = %d, want 403; body = %s", code, body)
+		}
+		var denied map[string]any
+		if err := json.Unmarshal(body, &denied); err != nil {
+			t.Fatalf("unmarshal denied export: %v", err)
+		}
+		if denied["code"] != "PERMISSION_DENIED" || denied["reason"] != "permission-denied" {
+			t.Fatalf("viewer export error = %v, want permission denied", denied)
+		}
+
+		query := url.Values{"start_time": {"not-a-time"}}
+		code, body, _ = auditExportRequest(t, admin, query)
+		if code != http.StatusBadRequest {
+			t.Fatalf("invalid filter export status = %d, want 400; body = %s", code, body)
+		}
+		var invalid map[string]any
+		if err := json.Unmarshal(body, &invalid); err != nil {
+			t.Fatalf("unmarshal invalid filter export: %v", err)
+		}
+		if invalid["code"] != "AUDIT_FILTER_INVALID" || invalid["reason"] != "invalid-audit-filter" {
+			t.Fatalf("invalid filter export error = %v", invalid)
+		}
+	})
+
+	t.Run("exports filtered current organization rows as csv", func(t *testing.T) {
+		var organizationID, adminID uuid.UUID
+		if err := env.pool.QueryRow(t.Context(), `
+			SELECT organization_id, id FROM users WHERE email = $1
+		`, "it-admin@test.local").Scan(&organizationID, &adminID); err != nil {
+			t.Fatalf("load bootstrap identity: %v", err)
+		}
+		otherOrganizationID := uuid.New()
+		if _, err := env.pool.Exec(t.Context(), `
+			INSERT INTO organizations(id,name,slug) VALUES($1,'Audit Export Other','audit-export-other')
+		`, otherOrganizationID); err != nil {
+			t.Fatalf("create other organization: %v", err)
+		}
+
+		insertAudit := func(id, organizationID uuid.UUID, action, result string, createdAt time.Time) error {
+			_, err := env.pool.Exec(t.Context(), `
+				INSERT INTO audit_events(
+					id, organization_id, actor_user_id, actor_type, action, resource_type, resource_id,
+					result, before_state, after_state, ip_address, user_agent, request_id, created_at
+				) VALUES ($1,$2,$3,'user',$4,'invoice',$5,$6,$7,$8,$9,$10,$11,$12)
+			`, id, organizationID, adminID, action, "resource-"+id.String(), result,
+				[]byte(`{"status":"draft"}`), []byte(`{"status":"issued"}`),
+				"192.0.2.10", "audit-export-test", id, createdAt)
+			return err
+		}
+		matchedNewID := uuid.New()
+		matchedOldID := uuid.New()
+		unmatchedID := uuid.New()
+		otherOrgID := uuid.New()
+		if err := insertAudit(matchedNewID, organizationID, "invoice.created", "success",
+			time.Date(2026, 1, 1, 12, 30, 0, 0, time.UTC)); err != nil {
+			t.Fatalf("insert new matched audit: %v", err)
+		}
+		if err := insertAudit(matchedOldID, organizationID, "invoice.created", "success",
+			time.Date(2026, 1, 1, 11, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatalf("insert old matched audit: %v", err)
+		}
+		if err := insertAudit(unmatchedID, organizationID, "payment.deleted", "failure",
+			time.Date(2026, 1, 1, 13, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatalf("insert unmatched audit: %v", err)
+		}
+		if err := insertAudit(otherOrgID, otherOrganizationID, "invoice.created", "success",
+			time.Date(2026, 1, 1, 14, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatalf("insert other organization audit: %v", err)
+		}
+
+		query := url.Values{
+			"actor_type":    {"user"},
+			"action":        {"invoice"},
+			"resource_type": {"invoice"},
+			"result":        {"success"},
+			"start_time":    {"2026-01-01T00:00:00Z"},
+			"end_time":      {"2026-01-02T00:00:00Z"},
+		}
+		code, body, headers := auditExportRequest(t, admin, query)
+		if code != http.StatusOK {
+			t.Fatalf("audit export status = %d, want 200; body = %s", code, body)
+		}
+		if got := headers.Get("Content-Type"); got != "text/csv; charset=utf-8" {
+			t.Fatalf("audit export content type = %q", got)
+		}
+		if got := headers.Get("Content-Disposition"); got != `attachment; filename="audit-events.csv"` {
+			t.Fatalf("audit export disposition = %q", got)
+		}
+		records, err := csv.NewReader(bytes.NewReader(body)).ReadAll()
+		if err != nil {
+			t.Fatalf("parse audit export csv: %v", err)
+		}
+		wantHeader := []string{
+			"id", "created_at", "actor_type", "actor_name", "action", "resource_type", "resource_id",
+			"result", "ip_address", "user_agent", "request_id", "before_state", "after_state",
+		}
+		if len(records) != 3 || !slices.Equal(records[0], wantHeader) {
+			t.Fatalf("audit export header/count = %d records, header %v; want 3 records, header %v", len(records), records[0], wantHeader)
+		}
+		wantRows := []struct {
+			id        string
+			createdAt time.Time
+		}{
+			{id: matchedNewID.String(), createdAt: time.Date(2026, 1, 1, 12, 30, 0, 0, time.UTC)},
+			{id: matchedOldID.String(), createdAt: time.Date(2026, 1, 1, 11, 0, 0, 0, time.UTC)},
+		}
+		for index, want := range wantRows {
+			row := records[index+1]
+			exportedAt, err := time.Parse(time.RFC3339, row[1])
+			if err != nil {
+				t.Fatalf("parse audit export created_at %q: %v", row[1], err)
+			}
+			if row[0] != want.id || !exportedAt.Equal(want.createdAt) || row[2] != "user" || row[3] != "it-admin@test.local" ||
+				row[4] != "invoice.created" || row[5] != "invoice" || row[7] != "success" ||
+				row[8] != "192.0.2.10" || row[9] != "audit-export-test" || row[10] != want.id ||
+				row[11] != `{"status":"draft"}` || row[12] != `{"status":"issued"}` {
+				t.Fatalf("audit export row %d = %v, want id %s at %s", index+1, row, want.id, want.createdAt)
+			}
+		}
+
+		var afterState []byte
+		if err := env.pool.QueryRow(t.Context(), `
+			SELECT after_state FROM audit_events
+			WHERE action = 'audit.exported' AND resource_type = 'audit_event'
+			ORDER BY created_at DESC LIMIT 1
+		`).Scan(&afterState); err != nil {
+			t.Fatalf("load export audit event: %v", err)
+		}
+		var snapshot struct {
+			Filters map[string]string `json:"filters"`
+			Rows    int               `json:"rows"`
+		}
+		if err := json.Unmarshal(afterState, &snapshot); err != nil {
+			t.Fatalf("unmarshal export audit snapshot %s: %v", afterState, err)
+		}
+		if snapshot.Rows != 2 || snapshot.Filters["action"] != "invoice" || snapshot.Filters["actor_type"] != "user" ||
+			snapshot.Filters["result"] != "success" || snapshot.Filters["start_time"] != query.Get("start_time") ||
+			snapshot.Filters["end_time"] != query.Get("end_time") {
+			t.Fatalf("export audit snapshot = %+v, want 2 filtered rows", snapshot)
+		}
+	})
 }

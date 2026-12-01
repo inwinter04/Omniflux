@@ -35,10 +35,10 @@ Starting from v0.1.0, Omniflux is in a stabilization phase; breaking changes to 
 - **Session affinity and orchestration** — pin consecutive requests to a stable candidate to protect KV caches; `auto_orchestrator` moves between cost and capability tiers across session phases.
 - **Multi-tenant & fine-grained RBAC governance** — organize departments, projects, applications, users, custom permission group presets, per-user Allow/Deny overrides, zero-permission `pending` guest isolation, and API keys.
 - **Metering and attribution** — attribute requests, tokens, and cost to projects, applications, keys, providers, and models.
-- **Soft budgets and proactive alerts** — enforce soft thresholds and low-cost preference, and deliver budget, provider, proxy, and circuit events through a transactional Email/Webhook outbox.
+- **Soft budgets and proactive alerts** — enforce soft thresholds and low-cost preference, and deliver budget, provider, proxy, and circuit events through a transactional Email/Webhook/DingTalk/Feishu/WeCom/Slack outbox.
 - **Auditable decisions** — retain administrative actions, sign-in events, and policy decisions.
 - **Operational visibility** — liveness/readiness probes, structured logs, Prometheus metrics, and OpenTelemetry traces.
-- **Enterprise asset governance** — immutable PromptTemplate versions, publishing, rollback, organization/department/project grants, Markdown editing, real model debugging, multi-model comparison, evaluation sets, and invocation audits.
+- **Enterprise asset governance** — immutable PromptTemplate versions, publishing, rollback, organization/department/project grants, Markdown editing, real model debugging, multi-model comparison, evaluation sets, AI review (LLM-as-judge), and invocation audits.
 - **Agent conversation runtime** — pin prompt versions and model settings, with persistent multi-turn sessions, streaming debugging, API-key invocation, version-pinned conversations, run history, and token/cost/latency attribution.
 - **Modern admin console** — Vue 3, TypeScript, Naive UI, SoybeanAdmin, and server-backed sessions.
 

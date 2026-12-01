@@ -1011,6 +1011,9 @@ declare namespace Api {
       first_token_ms: number | null;
       total_ms: number;
       score: number | null;
+      judge_reason: string | null;
+      judge_error: string | null;
+      judge_run_id: string | null;
       matched: boolean | null;
       evaluation_set_id: string | null;
       evaluation_case_id: string | null;
@@ -1082,7 +1085,7 @@ declare namespace Api {
     interface EvaluationCase {
       id?: string;
       input: Record<string, unknown>;
-      match_type: 'exact' | 'contains' | 'regex';
+      match_type: 'exact' | 'contains' | 'regex' | 'judge';
       expected: string;
     }
 
@@ -1122,6 +1125,27 @@ declare namespace Api {
       accuracy: number;
       average_latency_ms: number;
       total_cost: number;
+      average_score: number | null;
+      judge_count: number;
+      judge_failed_count: number;
+    }
+
+    interface ModelServiceScore {
+      model_service_id: string;
+      model_service_name: string;
+      average_score: number | null;
+    }
+
+    interface EvaluationRunResult {
+      group_id: string;
+      runs: PromptRun[];
+      summary: EvaluationSummary;
+      model_service_scores: ModelServiceScore[];
+    }
+
+    interface ApplyEvaluationQualityScoreResult {
+      updated_candidates: number;
+      unresolved_runs: number;
     }
 
     interface Paged<T> {
@@ -1401,6 +1425,11 @@ declare namespace Api {
     interface AlertRules {
       budget_soft_enabled: boolean;
       budget_hard_enabled: boolean;
+      budget_forecast_enabled: boolean;
+      budget_forecast_percent: number;
+      cost_anomaly_enabled: boolean;
+      cost_anomaly_multiplier: number;
+      cost_anomaly_min_amount: number;
       provider_unhealthy_enabled: boolean;
       provider_unhealthy_consecutive: number;
       proxy_failover_enabled: boolean;
@@ -1410,10 +1439,14 @@ declare namespace Api {
       updated_at?: string;
     }
 
+    type AlertChannelType = 'email' | 'webhook' | 'dingtalk' | 'feishu' | 'wecom' | 'slack';
+
+    interface UpdateAlertRulesParams extends Partial<Omit<AlertRules, 'updated_at'>> {}
+
     interface AlertChannel {
       id: string;
       name: string;
-      channel_type: 'email' | 'webhook';
+      channel_type: AlertChannelType;
       enabled: boolean;
       target: string;
       has_secret: boolean;
@@ -1423,7 +1456,7 @@ declare namespace Api {
 
     interface CreateAlertChannelParams {
       name: string;
-      channel_type: 'email' | 'webhook';
+      channel_type: AlertChannelType;
       enabled: boolean;
       target: string;
       secret?: string;
