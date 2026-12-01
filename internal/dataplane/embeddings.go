@@ -73,6 +73,10 @@ func (d Deps) Embeddings(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusUnauthorized, "missing_api_key", "Missing API key. Provide Authorization: Bearer <key>.")
 		return
 	}
+	cacheBypass, cacheTTL, cacheOK := cacheControlFromRequest(w, r)
+	if !cacheOK {
+		return
+	}
 	meta, ok := parseEmbeddingRequest(w, r)
 	if !ok {
 		return
@@ -95,6 +99,21 @@ func (d Deps) Embeddings(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, "model_access_denied", "The current project is not allowed to invoke this model service.")
 		return
 	}
+
+	canonical, canonicalErr := canonicalEmbeddingRequest(meta.Model, meta.Input)
+	if canonicalErr != nil {
+		apiError(w, http.StatusInternalServerError, "internal_error", "Failed to calculate response cache key.")
+		return
+	}
+	cacheState, cacheEntry, cacheHit, cacheOK := d.lookupUnifiedResponseCache(w, r, &keyCtx, svc, cacheBypass, cacheTTL, canonical)
+	if !cacheOK {
+		return
+	}
+	if cacheHit {
+		d.renderEmbeddingResponseCacheHit(w, r, &keyCtx, svc, cacheEntry, start)
+		return
+	}
+
 	scores := d.loadCandidateHealthWithBreaker(r.Context(), keyCtx.OrganizationID, svc.Candidates, svc.Policy.CircuitBreaker)
 	var rr uint64
 	if svc.Policy.Strategy == StrategyRoundRobin {
@@ -289,11 +308,19 @@ items:
 		return
 	}
 
+	if cacheState != nil && !cacheState.bypass {
+		setResponseCacheHeader(w, "MISS")
+	}
 	servedModel := resp.ExtraFields.RoutingInfo.Model
 	if servedModel == "" {
 		servedModel = served.UpstreamModel
 	}
 	usage := usageFromBifrost(resp.Usage)
+	if cacheState != nil {
+		if raw, err := json.Marshal(resp); err == nil {
+			cacheState.prepareWrite(r, responseCacheEntry{Kind: "embedding", Response: raw, Candidate: responseCacheCandidateFrom(served), Usage: usageSnapshot(usage)})
+		}
+	}
 	inputTokens, outputTokens, cachedTokens, _ := usage.tokens()
 	cost := served.costUSD(inputTokens, 0)
 

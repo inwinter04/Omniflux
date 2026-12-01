@@ -253,16 +253,19 @@
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /api/v1/model-services` | 模型服务列表(含 `health_reason`、24h 被动健康统计、`avg_ttft_ms_24h`、`expose_router`、`router_model_id` 与候选列表;被动健康仅按成功率降级) |
-| `POST /api/v1/model-services` | 创建模型服务与候选(支持 `expose_router` 与 `router_model_id`) |
-| `PATCH /api/v1/model-services/{id}` | 更新模型服务(候选按稳定键 upsert,移除候选保留历史) |
+| `GET /api/v1/model-services` | 模型服务列表(含 `health_reason`、24h 被动健康统计、`avg_ttft_ms_24h`、`expose_router`、`router_model_id`、`response_cache` 与候选列表;被动健康仅按成功率降级) |
+| `POST /api/v1/model-services` | 创建模型服务与候选(支持 `expose_router`、`router_model_id` 与 `response_cache`) |
+| `PATCH /api/v1/model-services/{id}` | 更新模型服务(候选按稳定键 upsert,移除候选保留历史;省略 `response_cache` 时保持原值) |
 | `PATCH /api/v1/model-services/{id}/status` | 启用或停用模型服务 |
 | `PATCH /api/v1/model-candidates/{id}/status` | 启用或停用单个候选模型 |
 | `GET /api/v1/model-candidates/{id}` | 查询候选所属模型服务,用于审计资源跳转 |
 | `GET /api/v1/model-services/{id}/grants` | 查询模型服务组织/部门/项目授权 |
 | `POST /api/v1/model-services/{id}/grants` | 新增或更新授权,支持 `read` 与 `invoke` |
 | `DELETE /api/v1/model-services/{id}/grants/{grantID}` | 撤销授权 |
+| `DELETE /api/v1/model-services/{id}/response-cache` | 同步清空模型服务响应缓存,返回 `deleted` 并写审计 |
 | `DELETE /api/v1/model-services/{id}` | 删除模型服务 |
+
+模型服务可配置 `response_cache`（`{"enabled":false,"ttl_seconds":600}`，`ttl_seconds` 取 1–86400）。启用后数据面在 TTL 内返回相同请求的缓存结果，响应头 `X-Omniflux-Cache` 使用 `HIT/MISS/BYPASS`；命中请求 `cost=0` 且 `cache_hit=true`。清空接口需要 `model_service:manage` 权限并执行同步 `SCAN` 删除。
 
 模型服务默认 `expose_router = false`，即仅作为管理分组，向客户端 `GET /v1/models` 与 `GET /v1beta/models` 暴露各可用候选的具体 `upstream_model`（绝不透出管理台中文服务名）；只有显式开启 `expose_router = true` 并设置合规 ASCII `router_model_id`（如 `omniflux/auto`）的服务，才会额外暴露一个 `owned_by: "omniflux-router"` 的智能路由入口模型。无效 ID 返回 400 `SERVICE_ROUTER_MODEL_ID_INVALID`，同组织重复返回 409 `SERVICE_ROUTER_MODEL_ID_EXISTS`。模型服务默认创建组织级 `read + invoke` 授权,撤销组织授权后可仅开放给指定部门或项目。`read` 控制 `GET /v1/models`,`invoke` 控制聊天、向量化和智能体执行,API Key 所属项目决定可见范围。账号与服务列表额外返回近 24 小时成功率、平均延迟、最近调用、可用候选数及健康状态;无流量标记为“未验证”,不等同于健康。
 
@@ -325,10 +328,10 @@ Agent 配置包含 `prompt_template_id`、`prompt_version_id`、`model_service_i
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /api/v1/usage/summary` | 用量汇总,支持与明细相同的筛选条件(含 `protocol`),并返回 `total_cache_creation_tokens` 与 `by_protocol` 在内的多维汇总 |
-| `GET /api/v1/usage/records` | 用量明细分页,支持项目/应用/Key/模型/状态/来源/接入协议(`protocol`)/时间筛选,含 `cache_creation_tokens` 与 `protocol` 字段 |
+| `GET /api/v1/usage/summary` | 用量汇总,支持与明细相同的筛选条件(含 `protocol`),并返回 `cache_hits`、`total_cache_creation_tokens` 与 `by_protocol` 在内的多维汇总 |
+| `GET /api/v1/usage/records` | 用量明细分页,支持项目/应用/Key/模型/状态/来源/接入协议(`protocol`)/时间筛选,含 `cache_hit`、`cache_creation_tokens` 与 `protocol` 字段 |
 | `GET /api/v1/usage/trend` | 按天聚合趋势,支持总览/模型/模型服务/项目/项目+应用/项目+模型服务/项目+模型服务+应用/部门+项目/部门+项目+应用/部门+项目+模型服务/部门+项目+模型服务+应用/应用/API Key/供应商/部门/状态/来源/路由策略/错误类型维度 |
-| `GET /api/v1/usage/records/export` | 按当前筛选条件导出用量明细 CSV（24 列，含 `protocol` 与 `cache_creation_tokens`） |
+| `GET /api/v1/usage/records/export` | 按当前筛选条件导出用量明细 CSV（25 列，含 `protocol`、`cache_creation_tokens` 与 `cache_hit`） |
 | `GET /api/v1/audit-events` | 审计事件分页,支持身份/动作/资源类型(精确匹配)/结果/时间筛选,附带受影响资源的名称与是否仍然存在(`resource_exists`);`action` 为包含匹配 |
 | `GET /api/v1/audit-events/export` | 使用 `audit:read` 权限导出审计事件 CSV;筛选参数与列表一致,固定输出 id、created_at、actor_type、actor_name、action、resource_type、resource_id、result、ip_address、user_agent、request_id、before_state、after_state,最多 50000 行 |
 | `GET /api/v1/audit-events/{id}` | 审计事件详情 |

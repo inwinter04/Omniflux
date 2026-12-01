@@ -159,6 +159,21 @@ func allowedRequestsForProtocol(proto string) *schemas.AllowedRequests {
 			ChatCompletion:       true,
 			ChatCompletionStream: true,
 			Embedding:            true,
+			Rerank:               true,
+			Speech:               true,
+			Transcription:        true,
+			ImageGeneration:      true,
+			FileUpload:           true,
+			FileList:             true,
+			FileRetrieve:         true,
+			FileDelete:           true,
+			FileContent:          true,
+			BatchCreate:          true,
+			BatchList:            true,
+			BatchRetrieve:        true,
+			BatchCancel:          true,
+			BatchDelete:          true,
+			BatchResults:         true,
 		}
 	case ProtocolOpenAIResponses:
 		return &schemas.AllowedRequests{
@@ -284,7 +299,8 @@ func (a *Account) GetKeysForProvider(_ context.Context, provider schemas.ModelPr
 		if weight <= 0 {
 			weight = 1
 		}
-		key := schemas.Key{ID: spec.AccountID, Name: spec.AccountID, Value: schemas.SecretVar{Val: spec.APIKey}, Models: models, Weight: weight}
+		useForBatchAPI := true
+		key := schemas.Key{ID: spec.AccountID, Name: spec.AccountID, Value: schemas.SecretVar{Val: spec.APIKey}, Models: models, Weight: weight, UseForBatchAPI: &useForBatchAPI}
 		keys = append(keys, key)
 	}
 	return keys, nil

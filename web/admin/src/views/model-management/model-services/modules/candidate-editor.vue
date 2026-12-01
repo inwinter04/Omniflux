@@ -58,7 +58,11 @@ const capabilityOptions = computed(() => [
   { label: $t('business.cap-streaming'), value: 'streaming' },
   { label: $t('business.cap-prompt-caching'), value: 'prompt_caching' },
   { label: $t('business.cap-responses-api'), value: 'responses_api' },
-  { label: $t('business.cap-pdf-input'), value: 'pdf_input' }
+  { label: $t('business.cap-pdf-input'), value: 'pdf_input' },
+  { label: $t('business.multimodalPricing.imageGeneration'), value: 'image_generation' },
+  { label: $t('business.multimodalPricing.speech'), value: 'speech' },
+  { label: $t('business.multimodalPricing.transcription'), value: 'transcription' },
+  { label: $t('business.multimodalPricing.rerank'), value: 'rerank' }
 ]);
 
 const columns = computed<DataTableColumns<CandidateDraft>>(() => [

@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { h, onMounted, reactive, ref, computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { NButton, NDataTable, NDropdown, NSpace, NTag, NTooltip } from 'naive-ui';
+import {
+  NButton,
+  NDataTable,
+  NDropdown,
+  NInputNumber,
+  NPopconfirm,
+  NSpace,
+  NSwitch,
+  NTag,
+  NTooltip
+} from 'naive-ui';
 import type { DataTableColumns, DropdownOption, FormInst, FormItemRule, FormRules } from 'naive-ui';
 import {
   formatTime,
@@ -17,6 +27,7 @@ import {
   fetchDeleteModelService,
   fetchModelServices,
   fetchProviderAccounts,
+  fetchPurgeModelServiceResponseCache,
   fetchProviderModels,
   fetchRoutePolicies,
   fetchUpdateModelCandidateStatus,
@@ -71,6 +82,8 @@ const formModel = reactive({
   expose_router: false,
   router_model_id: '',
   route_policy_id: null as string | null,
+  response_cache_enabled: false,
+  response_cache_ttl_seconds: 600 as number | null,
   candidates: [] as CandidateForm[]
 });
 const editModel = reactive({
@@ -79,8 +92,24 @@ const editModel = reactive({
   expose_router: false,
   router_model_id: '',
   route_policy_id: null as string | null,
+  response_cache_enabled: false,
+  response_cache_ttl_seconds: 600 as number | null,
   candidates: [] as CandidateForm[]
 });
+
+function isResponseCacheTtlValid(value: number | null): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 86400;
+}
+
+function responseCacheTtlRule(): FormItemRule {
+  return {
+    validator: (_rule, value: number | null) => {
+      if (isResponseCacheTtlValid(value)) return true;
+      return new Error($t('business.responseCache.ttlInvalid'));
+    },
+    trigger: ['input', 'blur']
+  };
+}
 
 function makeRouterModelIDRule(isExposed: () => boolean): FormItemRule {
   return {
@@ -102,7 +131,8 @@ const createFormRules = computed<FormRules>(() => ({
     message: $t('business.enter-a-model-service-name'),
     trigger: 'blur'
   },
-  router_model_id: makeRouterModelIDRule(() => formModel.expose_router)
+  router_model_id: makeRouterModelIDRule(() => formModel.expose_router),
+  response_cache_ttl_seconds: responseCacheTtlRule()
 }));
 
 const editFormRules = computed<FormRules>(() => ({
@@ -111,7 +141,8 @@ const editFormRules = computed<FormRules>(() => ({
     message: $t('business.enter-a-model-service-name'),
     trigger: 'blur'
   },
-  router_model_id: makeRouterModelIDRule(() => editModel.expose_router)
+  router_model_id: makeRouterModelIDRule(() => editModel.expose_router),
+  response_cache_ttl_seconds: responseCacheTtlRule()
 }));
 
 function handleToggleExposeRouter(model: { expose_router: boolean; router_model_id: string }, val: boolean) {
@@ -285,6 +316,23 @@ const columns = computed<DataTableColumns<Api.Management.ModelService>>(() => [
     render: row => policyOptions.value.find(item => item.value === row.route_policy_id)?.label ?? '-'
   },
   {
+    title: $t('business.responseCache.title'),
+    key: 'response_cache',
+    width: 110,
+    render: row =>
+      h(
+        NTag,
+        {
+          type: row.response_cache.enabled ? 'info' : 'default',
+          size: 'small',
+          round: true
+        },
+        {
+          default: () => (row.response_cache.enabled ? $t('business.on') : $t('business.off'))
+        }
+      )
+  },
+  {
     title: $t('business.status'),
     key: 'status',
     width: 90,
@@ -352,7 +400,7 @@ const columns = computed<DataTableColumns<Api.Management.ModelService>>(() => [
   {
     title: $t('business.actions'),
     key: 'actions',
-    width: 220,
+    width: 300,
     // 操作列固定在右侧:列多于一屏宽度时,行内操作不用横向滚动也能点到。
     fixed: 'right',
     render: row => {
@@ -388,6 +436,19 @@ const columns = computed<DataTableColumns<Api.Management.ModelService>>(() => [
                 onClick: () => openGrants(row)
               },
               { default: () => $t('business.grants') }
+            ),
+            h(
+              NPopconfirm,
+              { onPositiveClick: () => purgeResponseCache(row.id) },
+              {
+                trigger: () =>
+                  h(
+                    NButton,
+                    { size: 'small', quaternary: true, type: 'warning' },
+                    { default: () => $t('business.responseCache.purge') }
+                  ),
+                default: () => $t('business.responseCache.purgeConfirm')
+              }
             ),
             h(
               NDropdown,
@@ -460,6 +521,8 @@ function openCreate() {
   formModel.expose_router = false;
   formModel.router_model_id = '';
   formModel.route_policy_id = null;
+  formModel.response_cache_enabled = false;
+  formModel.response_cache_ttl_seconds = 600;
   formModel.candidates = [makeCandidate()];
   showCreate.value = true;
 }
@@ -478,6 +541,8 @@ async function openDiscoveredModels() {
   formModel.expose_router = false;
   formModel.router_model_id = '';
   formModel.route_policy_id = null;
+  formModel.response_cache_enabled = false;
+  formModel.response_cache_ttl_seconds = 600;
   formModel.candidates = modelIDs.map(id => {
     const model = discovered.get(id);
     return {
@@ -515,6 +580,8 @@ function openEdit(row: Api.Management.ModelService) {
   editModel.expose_router = Boolean(row.expose_router);
   editModel.router_model_id = row.router_model_id ?? '';
   editModel.route_policy_id = row.route_policy_id;
+  editModel.response_cache_enabled = row.response_cache.enabled;
+  editModel.response_cache_ttl_seconds = row.response_cache.ttl_seconds;
   editModel.candidates = row.candidates.map(item => ({
     provider_account_id: item.provider_account_id,
     upstream_model: item.upstream_model,
@@ -567,6 +634,11 @@ function toCandidateParams(candidates: CandidateForm[]) {
 
 async function handleCreate() {
   await formRef.value?.validate();
+  const ttlSeconds = formModel.response_cache_ttl_seconds;
+  if (!isResponseCacheTtlValid(ttlSeconds)) {
+    window.$message?.error($t('business.responseCache.ttlInvalid'));
+    return;
+  }
   if (!validateCandidates(formModel.candidates)) return;
   submitting.value = true;
   try {
@@ -575,6 +647,10 @@ async function handleCreate() {
       expose_router: formModel.expose_router,
       router_model_id: formModel.expose_router ? formModel.router_model_id.trim() : null,
       route_policy_id: formModel.route_policy_id,
+      response_cache: {
+        enabled: formModel.response_cache_enabled,
+        ttl_seconds: ttlSeconds
+      },
       candidates: toCandidateParams(formModel.candidates)
     });
     if (!error) {
@@ -589,6 +665,11 @@ async function handleCreate() {
 
 async function handleUpdate() {
   await editFormRef.value?.validate();
+  const ttlSeconds = editModel.response_cache_ttl_seconds;
+  if (!isResponseCacheTtlValid(ttlSeconds)) {
+    window.$message?.error($t('business.responseCache.ttlInvalid'));
+    return;
+  }
   if (!validateCandidates(editModel.candidates)) return;
   submitting.value = true;
   try {
@@ -597,6 +678,10 @@ async function handleUpdate() {
       expose_router: editModel.expose_router,
       router_model_id: editModel.expose_router ? editModel.router_model_id.trim() : null,
       route_policy_id: editModel.route_policy_id,
+      response_cache: {
+        enabled: editModel.response_cache_enabled,
+        ttl_seconds: ttlSeconds
+      },
       candidates: toCandidateParams(editModel.candidates)
     });
     if (!error) {
@@ -644,6 +729,14 @@ async function handleDelete(id: string) {
   }
 }
 
+async function purgeResponseCache(id: string) {
+  const { error } = await fetchPurgeModelServiceResponseCache(id);
+  if (!error) {
+    window.$message?.success($t('business.responseCache.purged'));
+    await loadData();
+  }
+}
+
 onMounted(async () => {
   await loadData();
   const serviceID = typeof route.query.service === 'string' ? route.query.service : '';
@@ -676,7 +769,7 @@ onMounted(async () => {
         :data="list"
         :loading="loading"
         :bordered="false"
-        :scroll-x="1100"
+        :scroll-x="1300"
         :row-key="row => row.id"
       />
     </NCard>
@@ -693,6 +786,21 @@ onMounted(async () => {
               :options="policyOptions"
               clearable
               :placeholder="$t('business.optional-leave-unselected-to-use')"
+            />
+          </NFormItemGi>
+          <NFormItemGi :span="12" :label="$t('business.responseCache.title')">
+            <NSwitch v-model:value="formModel.response_cache_enabled" />
+          </NFormItemGi>
+          <NFormItemGi
+            :span="12"
+            :label="$t('business.responseCache.ttlSeconds')"
+            path="response_cache_ttl_seconds"
+          >
+            <NInputNumber
+              v-model:value="formModel.response_cache_ttl_seconds"
+              :min="1"
+              :max="86400"
+              :precision="0"
             />
           </NFormItemGi>
           <NFormItemGi :span="12" :label="$t('business.expose-router')">
@@ -740,6 +848,21 @@ onMounted(async () => {
                     :options="policyOptions"
                     clearable
                     :placeholder="$t('business.optional-leave-unselected-to-use')"
+                  />
+                </NFormItemGi>
+                <NFormItemGi :span="12" :label="$t('business.responseCache.title')">
+                  <NSwitch v-model:value="editModel.response_cache_enabled" />
+                </NFormItemGi>
+                <NFormItemGi
+                  :span="12"
+                  :label="$t('business.responseCache.ttlSeconds')"
+                  path="response_cache_ttl_seconds"
+                >
+                  <NInputNumber
+                    v-model:value="editModel.response_cache_ttl_seconds"
+                    :min="1"
+                    :max="86400"
+                    :precision="0"
                   />
                 </NFormItemGi>
                 <NFormItemGi :span="12" :label="$t('business.expose-router')">

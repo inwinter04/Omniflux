@@ -37,6 +37,10 @@ func (d Deps) AnthropicMessages(w http.ResponseWriter, r *http.Request) {
 		writeProtocolError(w, r, http.StatusUnauthorized, "missing_api_key", "Missing API key. Provide x-api-key or Authorization: Bearer <key>.")
 		return
 	}
+	cacheBypass, cacheTTL, cacheOK := cacheControlFromRequest(w, r)
+	if !cacheOK {
+		return
+	}
 	var wireReq anthropic.AnthropicMessageRequest
 	if _, ok := readJSONBody(w, r, &wireReq); !ok {
 		return
@@ -81,6 +85,20 @@ func (d Deps) AnthropicMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	canonical, canonicalErr := canonicalResponsesRequest(bifrostReq)
+	if canonicalErr != nil {
+		writeProtocolError(w, r, http.StatusInternalServerError, "internal_error", "Failed to calculate response cache key.")
+		return
+	}
+	cacheState, cacheEntry, cacheHit, cacheOK := d.lookupUnifiedResponseCache(w, r, &keyCtx, svc, cacheBypass, cacheTTL, canonical)
+	if !cacheOK {
+		return
+	}
+	if cacheHit {
+		d.renderUnifiedResponseCacheHit(w, r, &keyCtx, svc, cacheEntry, requestedModel, reqCtx.SessionKey, ClientProtocolAnthropicMessages, isStream, false, start)
+		return
+	}
+
 	estOut := 2048
 	if bifrostReq.Params != nil && bifrostReq.Params.MaxOutputTokens != nil && *bifrostReq.Params.MaxOutputTokens > 0 {
 		estOut = *bifrostReq.Params.MaxOutputTokens
@@ -102,15 +120,15 @@ func (d Deps) AnthropicMessages(w http.ResponseWriter, r *http.Request) {
 
 	preparer := buildAnthropicContextPreparer(&wireReq, r.Header.Get("anthropic-beta"))
 	if !isStream {
-		d.handleAnthropicNonStream(r, w, requestID, keyCtx, svc, decision, requestedModel, bifrostReq, preparer, start)
+		d.handleAnthropicNonStream(r, w, requestID, keyCtx, svc, decision, requestedModel, bifrostReq, preparer, start, cacheState)
 		return
 	}
-	d.handleAnthropicStream(r, w, requestID, keyCtx, svc, decision, requestedModel, bifrostReq, preparer, start)
+	d.handleAnthropicStream(r, w, requestID, keyCtx, svc, decision, requestedModel, bifrostReq, preparer, start, cacheState)
 }
 
 func (d Deps) handleAnthropicNonStream(r *http.Request, w http.ResponseWriter, requestID uuid.UUID,
 	keyCtx apiKeyContext, svc resolvedService, decision RouteDecision, requestedModel string,
-	bifrostReq *schemas.BifrostResponsesRequest, preparer attemptContextPreparer, start time.Time) {
+	bifrostReq *schemas.BifrostResponsesRequest, preparer attemptContextPreparer, start time.Time, cacheState *responseCacheState) {
 	served, resp, attempts, bifrostErr := d.executeResponsesNonStreamChain(r.Context(), svc, decision.Chain, bifrostReq, preparer)
 	if bifrostErr != nil {
 		d.recordChainFailureWithProtocol(r.Context(), &keyCtx, requestID, decision.Chain, attempts, bifrostErr, start, nil, usageSnapshot{}, ClientProtocolAnthropicMessages)
@@ -128,6 +146,11 @@ func (d Deps) handleAnthropicNonStream(r *http.Request, w http.ResponseWriter, r
 		out.Model = requestedModel
 	}
 	out.ExtraFields = nil
+	if cacheState != nil {
+		if raw, err := json.Marshal(resp); err == nil {
+			cacheState.prepareWrite(r, responseCacheEntry{Kind: "responses", Response: raw, Candidate: responseCacheCandidateFrom(served), Usage: usageFromResponses(resp.Usage)})
+		}
+	}
 	writeJSON(w, http.StatusOK, out)
 
 	snap := usageFromResponses(resp.Usage)
@@ -136,11 +159,14 @@ func (d Deps) handleAnthropicNonStream(r *http.Request, w http.ResponseWriter, r
 
 func (d Deps) handleAnthropicStream(r *http.Request, w http.ResponseWriter, requestID uuid.UUID,
 	keyCtx apiKeyContext, svc resolvedService, decision RouteDecision, requestedModel string,
-	bifrostReq *schemas.BifrostResponsesRequest, preparer attemptContextPreparer, start time.Time) {
+	bifrostReq *schemas.BifrostResponsesRequest, preparer attemptContextPreparer, start time.Time, cacheState *responseCacheState) {
 	winner, attempts, lastErr, lastTTFT, clientAborted := d.openResponsesStreamWinner(r, svc, decision, bifrostReq, preparer)
 	if winner == nil {
 		d.handleResponsesStreamPreCommitFailure(r, w, requestID, keyCtx, decision, attempts, lastErr, lastTTFT, clientAborted, start, ClientProtocolAnthropicMessages)
 		return
+	}
+	if cacheState != nil && !cacheState.bypass {
+		setResponseCacheHeader(w, "MISS")
 	}
 	flusher, ok := commitSSEHeaders(w)
 	if !ok {
@@ -169,6 +195,7 @@ func (d Deps) handleAnthropicStream(r *http.Request, w http.ResponseWriter, requ
 	}()
 	convCtx := schemas.NewBifrostContext(r.Context(), schemas.NoDeadline)
 	sawTerminalEvent := false
+	var cachedUnified *schemas.BifrostResponsesResponse
 
 	emitResponsesEvent := func(ev *schemas.BifrostResponsesStreamResponse) bool {
 		if ev == nil {
@@ -176,6 +203,12 @@ func (d Deps) handleAnthropicStream(r *http.Request, w http.ResponseWriter, requ
 		}
 		if isResponsesTerminalEvent(ev) {
 			sawTerminalEvent = true
+		}
+		if ev.Response != nil {
+			if isResponsesTerminalEvent(ev) {
+				copied := *ev.Response
+				cachedUnified = &copied
+			}
 		}
 		if ev.Response != nil && ev.Response.Usage != nil {
 			mergeUsageSnapshot(&snapshot, usageFromResponses(ev.Response.Usage))
@@ -300,6 +333,11 @@ func (d Deps) handleAnthropicStream(r *http.Request, w http.ResponseWriter, requ
 	}
 	winner.Attempt.finish(record, snapshot)
 	attempts = append(attempts, record)
+	if cacheState != nil && cachedUnified != nil {
+		if raw, err := json.Marshal(cachedUnified); err == nil {
+			cacheState.prepareWrite(r, responseCacheEntry{Kind: "responses", Response: raw, Candidate: responseCacheCandidateFrom(winner.Candidate), Usage: snapshot})
+		}
+	}
 	d.finalizeResponsesUsage(r.Context(), requestID, keyCtx, svc, decision, winner.Candidate, attempts, snapshot, ClientProtocolAnthropicMessages, start, firstTokenMS)
 }
 

@@ -70,8 +70,8 @@ func walkTextField(key string, role string, value any, fn func(role string, slot
 
 func isTextField(key string) bool {
 	switch strings.ToLower(key) {
-	case "content", "text", "input", "instructions", "system", "systeminstruction", "system_instruction",
-		"output", "delta", "arguments":
+	case "content", "text", "input", "instructions", "prompt", "query", "documents",
+		"system", "systeminstruction", "system_instruction", "output", "delta", "arguments":
 		return true
 	default:
 		return false

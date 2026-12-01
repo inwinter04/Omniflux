@@ -1809,6 +1809,18 @@ const local: App.I18n.Schema = {
     'strategy-strict-failover': 'Strict failover',
     'source-agent-api': 'Agent API',
     'source-route-playground': 'Route Playground',
+    multimodalPricing: {
+      imageGeneration: 'Image generation (image_generation)',
+      speech: 'Speech synthesis (speech)',
+      transcription: 'Transcription (transcription)',
+      rerank: 'Rerank (rerank)',
+      protocolRerank: 'OpenAI Rerank',
+      protocolSpeech: 'OpenAI Speech',
+      protocolTranscriptions: 'OpenAI Transcriptions',
+      protocolImages: 'OpenAI Images',
+      protocolFiles: 'OpenAI Files',
+      protocolBatches: 'OpenAI Batches'
+    },
     'cap-vision': 'Vision',
     'cap-tools': 'Tools / Function calling',
     'cap-reasoning': 'Reasoning',
@@ -2181,6 +2193,14 @@ const local: App.I18n.Schema = {
       'secret-keep-placeholder': 'Leave blank to keep the existing signing secret'
     },
     'not-configured': 'Not configured',
+    responseCache: {
+      title: 'Response cache',
+      ttlSeconds: 'TTL (seconds)',
+      ttlInvalid: 'TTL must be an integer from 1 to 86400 seconds',
+      purge: 'Purge cache',
+      purgeConfirm: 'After purging, identical requests will call upstream again within the TTL. Continue?',
+      purged: 'Response cache purged'
+    },
     costAlerts: {
       forecastTitle: 'Budget forecast alert',
       forecastDescription: 'Projects at the current spend rate and alerts when the window will exceed {percent}% of the budget.',

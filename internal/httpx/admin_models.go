@@ -2,7 +2,9 @@ package httpx
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -37,23 +39,24 @@ type candidateResponse struct {
 }
 
 type modelServiceResponse struct {
-	ID               string              `json:"id"`
-	Name             string              `json:"name"`
-	ExposeRouter     bool                `json:"expose_router"`
-	RouterModelID    *string             `json:"router_model_id"`
-	RoutePolicyID    *string             `json:"route_policy_id"`
-	Status           string              `json:"status"`
-	CreatedAt        time.Time           `json:"created_at"`
-	UpdatedAt        time.Time           `json:"updated_at"`
-	SuccessRate24h   *float64            `json:"success_rate_24h"`
-	Requests24h      int64               `json:"requests_24h"`
-	AvgLatencyMS24h  *float64            `json:"avg_latency_ms_24h"`
-	AvgTTFTMS24h     *float64            `json:"avg_ttft_ms_24h"`
-	LastUsedAt       *time.Time          `json:"last_used_at"`
-	ActiveCandidates int                 `json:"active_candidates"`
-	HealthStatus     string              `json:"health_status"`
-	HealthReason     string              `json:"health_reason"`
-	Candidates       []candidateResponse `json:"candidates"`
+	ID               string                        `json:"id"`
+	Name             string                        `json:"name"`
+	ExposeRouter     bool                          `json:"expose_router"`
+	RouterModelID    *string                       `json:"router_model_id"`
+	RoutePolicyID    *string                       `json:"route_policy_id"`
+	Status           string                        `json:"status"`
+	CreatedAt        time.Time                     `json:"created_at"`
+	UpdatedAt        time.Time                     `json:"updated_at"`
+	SuccessRate24h   *float64                      `json:"success_rate_24h"`
+	Requests24h      int64                         `json:"requests_24h"`
+	AvgLatencyMS24h  *float64                      `json:"avg_latency_ms_24h"`
+	AvgTTFTMS24h     *float64                      `json:"avg_ttft_ms_24h"`
+	LastUsedAt       *time.Time                    `json:"last_used_at"`
+	ActiveCandidates int                           `json:"active_candidates"`
+	ResponseCache    dataplane.ResponseCacheConfig `json:"response_cache"`
+	HealthStatus     string                        `json:"health_status"`
+	HealthReason     string                        `json:"health_reason"`
+	Candidates       []candidateResponse           `json:"candidates"`
 }
 
 type createCandidateRequest struct {
@@ -74,11 +77,12 @@ type createCandidateRequest struct {
 }
 
 type createModelServiceRequest struct {
-	Name          string                   `json:"name"`
-	ExposeRouter  bool                     `json:"expose_router"`
-	RouterModelID *string                  `json:"router_model_id"`
-	RoutePolicyID *string                  `json:"route_policy_id"`
-	Candidates    []createCandidateRequest `json:"candidates"`
+	Name          string                         `json:"name"`
+	ExposeRouter  bool                           `json:"expose_router"`
+	RouterModelID *string                        `json:"router_model_id"`
+	RoutePolicyID *string                        `json:"route_policy_id"`
+	ResponseCache *dataplane.ResponseCacheConfig `json:"response_cache"`
+	Candidates    []createCandidateRequest       `json:"candidates"`
 }
 
 func validateRouterIdentity(w http.ResponseWriter, expose bool, rawID *string) (*string, bool) {
@@ -97,6 +101,36 @@ func validateRouterIdentity(w http.ResponseWriter, expose bool, rawID *string) (
 	return &id, true
 }
 
+// validateResponseCache 校验可选配置;省略时由调用方决定保持旧值或使用默认值。
+func validateResponseCache(w http.ResponseWriter, config *dataplane.ResponseCacheConfig) (dataplane.ResponseCacheConfig, bool) {
+	if config == nil {
+		return dataplane.ResponseCacheConfig{}, false
+	}
+	cfg, err := dataplane.NormalizeResponseCacheConfig(config.Enabled, &config.TTLSeconds)
+	if err != nil {
+		adminError(w, http.StatusBadRequest, "MODEL_SERVICE_RESPONSE_CACHE_INVALID", "response-cache-ttl-out-of-range", nil)
+		return dataplane.ResponseCacheConfig{}, false
+	}
+	return cfg, true
+}
+
+// validateOptionalResponseCache 只校验请求中实际传入的配置。
+func validateOptionalResponseCache(w http.ResponseWriter, config *dataplane.ResponseCacheConfig) (dataplane.ResponseCacheConfig, bool, bool) {
+	if config == nil {
+		return dataplane.ResponseCacheConfig{}, false, true
+	}
+	cfg, ok := validateResponseCache(w, config)
+	return cfg, ok, ok
+}
+
+func decodeAdminResponseCache(raw []byte) (dataplane.ResponseCacheConfig, bool) {
+	var cfg dataplane.ResponseCacheConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil || cfg.TTLSeconds < 1 || cfg.TTLSeconds > 86400 {
+		return dataplane.ResponseCacheConfig{}, false
+	}
+	return cfg, true
+}
+
 // ModelServices 返回当前组织的模型服务列表(含候选)。
 func (d ServerDeps) ModelServices(w http.ResponseWriter, r *http.Request) {
 	principal, ok := auth.FromContext(r.Context())
@@ -104,7 +138,7 @@ func (d ServerDeps) ModelServices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	svcRows, err := d.Pool.Query(r.Context(), `
-		SELECT id, name, expose_router, router_model_id, route_policy_id, status, created_at, updated_at
+		SELECT id, name, expose_router, router_model_id, route_policy_id, response_cache, status, created_at, updated_at
 		FROM model_services WHERE organization_id = $1 ORDER BY created_at DESC
 	`, principal.OrganizationID)
 	if err != nil {
@@ -118,10 +152,17 @@ func (d ServerDeps) ModelServices(w http.ResponseWriter, r *http.Request) {
 		var item modelServiceResponse
 		var id uuid.UUID
 		var policyID *uuid.UUID
-		if err := svcRows.Scan(&id, &item.Name, &item.ExposeRouter, &item.RouterModelID, &policyID, &item.Status, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		var cacheRaw []byte
+		if err := svcRows.Scan(&id, &item.Name, &item.ExposeRouter, &item.RouterModelID, &policyID, &cacheRaw, &item.Status, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			adminError(w, http.StatusInternalServerError, "SERVICE_LIST_FAILED", "failed-to-query-model-services", nil)
 			return
 		}
+		cfg, ok := decodeAdminResponseCache(cacheRaw)
+		if !ok {
+			adminError(w, http.StatusInternalServerError, "SERVICE_LIST_FAILED", "failed-to-query-model-services", nil)
+			return
+		}
+		item.ResponseCache = cfg
 		item.ID = id.String()
 		if policyID != nil {
 			policy := policyID.String()
@@ -246,6 +287,13 @@ func (d ServerDeps) CreateModelService(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusBadRequest, "SERVICE_NAME_REQUIRED", "enter-a-model-service-name", nil)
 		return
 	}
+	responseCache, _, ok := validateOptionalResponseCache(w, body.ResponseCache)
+	if !ok {
+		return
+	}
+	if body.ResponseCache == nil {
+		responseCache, _ = dataplane.NormalizeResponseCacheConfig(false, nil)
+	}
 	routerModelID, ok := validateRouterIdentity(w, body.ExposeRouter, body.RouterModelID)
 	if !ok {
 		return
@@ -309,9 +357,9 @@ func (d ServerDeps) CreateModelService(w http.ResponseWriter, r *http.Request) {
 	serviceID := uuid.New()
 	err := pgx.BeginFunc(r.Context(), d.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(r.Context(), `
-			INSERT INTO model_services(id, organization_id, name, expose_router, router_model_id, route_policy_id)
-			VALUES ($1,$2,$3,$4,$5,$6)
-		`, serviceID, principal.OrganizationID, body.Name, body.ExposeRouter, routerModelID, nullablePolicyID(policyID)); err != nil {
+			INSERT INTO model_services(id, organization_id, name, expose_router, router_model_id, route_policy_id, response_cache)
+			VALUES ($1,$2,$3,$4,$5,$6,$7)
+		`, serviceID, principal.OrganizationID, body.Name, body.ExposeRouter, routerModelID, nullablePolicyID(policyID), responseCache); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(r.Context(), `
@@ -347,7 +395,8 @@ func (d ServerDeps) CreateModelService(w http.ResponseWriter, r *http.Request) {
 			INSERT INTO audit_events(organization_id, actor_user_id, actor_type, action, resource_type, resource_id, after_state)
 			VALUES ($1,$2,'user','model_service.created','model_service',$3,$4)
 		`, principal.OrganizationID, principal.UserID, serviceID.String(), auditJSON(map[string]any{
-			"name": body.Name, "expose_router": body.ExposeRouter, "router_model_id": routerModelID, "candidates": len(body.Candidates),
+			"name": body.Name, "expose_router": body.ExposeRouter, "router_model_id": routerModelID,
+			"response_cache": responseCache, "candidates": len(body.Candidates),
 		}))
 		return err
 	})
@@ -441,6 +490,46 @@ func (d ServerDeps) DeleteModelService(w http.ResponseWriter, r *http.Request) {
 	adminOK(w, nil)
 }
 
+// PurgeModelServiceResponseCache 同步清空指定模型服务的响应缓存。
+func (d ServerDeps) PurgeModelServiceResponseCache(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.FromContext(r.Context())
+	if !ok || d.requirePermission(w, principal, auth.PermModelServiceManage) != nil {
+		return
+	}
+	serviceID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		adminError(w, http.StatusBadRequest, "SERVICE_ID_INVALID", "invalid-model-service-id", nil)
+		return
+	}
+	var serviceName string
+	if err := d.Pool.QueryRow(r.Context(), `
+		SELECT name FROM model_services WHERE id = $1 AND organization_id = $2
+	`, serviceID, principal.OrganizationID).Scan(&serviceName); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			adminError(w, http.StatusNotFound, "SERVICE_NOT_FOUND", "model-service-does-not-exist-or", nil)
+			return
+		}
+		adminError(w, http.StatusInternalServerError, "RESPONSE_CACHE_PURGE_FAILED", "response-cache-purge-failed", nil)
+		return
+	}
+	if d.Plane == nil {
+		adminError(w, http.StatusInternalServerError, "RESPONSE_CACHE_PURGE_FAILED", "response-cache-purge-failed", nil)
+		return
+	}
+	deleted, err := d.Plane.PurgeResponseCache(r.Context(), principal.OrganizationID, serviceID)
+	if err != nil {
+		adminError(w, http.StatusInternalServerError, "RESPONSE_CACHE_PURGE_FAILED", "response-cache-purge-failed", nil)
+		return
+	}
+	if err := writeAuditEvent(r.Context(), d.Pool, principal.OrganizationID, principal.UserID,
+		"model_service.response_cache_purged", "model_service", serviceID.String(),
+		map[string]any{"name": serviceName}, map[string]any{"deleted": deleted}); err != nil {
+		adminError(w, http.StatusInternalServerError, "RESPONSE_CACHE_PURGE_FAILED", "response-cache-purge-failed", nil)
+		return
+	}
+	adminOK(w, map[string]int64{"deleted": deleted})
+}
+
 // ModelCandidateLookup 返回候选所属的模型服务,供审计资源跳转使用。
 func (d ServerDeps) ModelCandidateLookup(w http.ResponseWriter, r *http.Request) {
 	principal, ok := auth.FromContext(r.Context())
@@ -489,6 +578,10 @@ func (d ServerDeps) UpdateModelService(w http.ResponseWriter, r *http.Request) {
 	body.Name = strings.TrimSpace(body.Name)
 	if body.Name == "" {
 		adminError(w, http.StatusBadRequest, "SERVICE_NAME_REQUIRED", "enter-a-model-service-name", nil)
+		return
+	}
+	newResponseCache, responseCacheProvided, ok := validateOptionalResponseCache(w, body.ResponseCache)
+	if !ok {
 		return
 	}
 	routerModelID, ok := validateRouterIdentity(w, body.ExposeRouter, body.RouterModelID)
@@ -555,6 +648,7 @@ func (d ServerDeps) UpdateModelService(w http.ResponseWriter, r *http.Request) {
 	var oldExposeRouter bool
 	var oldRouterModelID *string
 	var oldPolicyID *uuid.UUID
+	var oldCacheRaw []byte
 	var beforeCandidates []candidateAuditState
 	afterCandidates := make([]candidateAuditState, 0, len(body.Candidates))
 	for _, c := range body.Candidates {
@@ -577,8 +671,8 @@ func (d ServerDeps) UpdateModelService(w http.ResponseWriter, r *http.Request) {
 	}
 	err = pgx.BeginFunc(r.Context(), d.Pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(r.Context(), `
-			SELECT name, expose_router, router_model_id, route_policy_id FROM model_services WHERE id = $1 AND organization_id = $2 FOR UPDATE
-		`, serviceID, principal.OrganizationID).Scan(&oldName, &oldExposeRouter, &oldRouterModelID, &oldPolicyID); err != nil {
+			SELECT name, expose_router, router_model_id, route_policy_id, response_cache FROM model_services WHERE id = $1 AND organization_id = $2 FOR UPDATE
+		`, serviceID, principal.OrganizationID).Scan(&oldName, &oldExposeRouter, &oldRouterModelID, &oldPolicyID, &oldCacheRaw); err != nil {
 			return err
 		}
 		var err error
@@ -586,10 +680,18 @@ func (d ServerDeps) UpdateModelService(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		oldResponseCache, cacheOK := decodeAdminResponseCache(oldCacheRaw)
+		if !cacheOK {
+			return fmt.Errorf("invalid model service response cache")
+		}
+		responseCache := oldResponseCache
+		if responseCacheProvided {
+			responseCache = newResponseCache
+		}
 		if _, err := tx.Exec(r.Context(), `
-			UPDATE model_services SET name = $3, expose_router = $4, router_model_id = $5, route_policy_id = $6, updated_at = now()
+			UPDATE model_services SET name = $3, expose_router = $4, router_model_id = $5, route_policy_id = $6, response_cache = $7, updated_at = now()
 			WHERE id = $1 AND organization_id = $2
-		`, serviceID, principal.OrganizationID, body.Name, body.ExposeRouter, routerModelID, nullablePolicyID(policyID)); err != nil {
+		`, serviceID, principal.OrganizationID, body.Name, body.ExposeRouter, routerModelID, nullablePolicyID(policyID), responseCache); err != nil {
 			return err
 		}
 		for _, c := range body.Candidates {
@@ -649,11 +751,11 @@ func (d ServerDeps) UpdateModelService(w http.ResponseWriter, r *http.Request) {
 		`, principal.OrganizationID, principal.UserID, serviceID.String(),
 			auditJSON(map[string]any{
 				"name": oldName, "expose_router": oldExposeRouter, "router_model_id": oldRouterModelID,
-				"route_policy_id": uuidPtrString(oldPolicyID), "candidates": beforeCandidates,
+				"route_policy_id": uuidPtrString(oldPolicyID), "response_cache": oldResponseCache, "candidates": beforeCandidates,
 			}),
 			auditJSON(map[string]any{
 				"name": body.Name, "expose_router": body.ExposeRouter, "router_model_id": routerModelID,
-				"route_policy_id": body.RoutePolicyID, "candidates": afterCandidates,
+				"route_policy_id": body.RoutePolicyID, "response_cache": responseCache, "candidates": afterCandidates,
 			}))
 		return err
 	})

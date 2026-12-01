@@ -228,16 +228,19 @@ Route policies support 10 scheduling modes (`auto_orchestrator`, `balanced`, `co
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /api/v1/model-services` | List model services (including `expose_router`, `router_model_id`, and candidates) |
-| `POST /api/v1/model-services` | Create a model service and its candidates (supports `expose_router` and `router_model_id`) |
-| `PATCH /api/v1/model-services/{id}` | Update a model service (candidates are upserted by stable key; removed candidates keep their history) |
+| `GET /api/v1/model-services` | List model services (including `expose_router`, `router_model_id`, `response_cache`, and candidates) |
+| `POST /api/v1/model-services` | Create a model service and its candidates (supports `expose_router`, `router_model_id`, and `response_cache`) |
+| `PATCH /api/v1/model-services/{id}` | Update a model service (candidates are upserted by stable key; removed candidates keep their history; an omitted `response_cache` remains unchanged) |
 | `PATCH /api/v1/model-services/{id}/status` | Enable or disable a model service |
 | `PATCH /api/v1/model-candidates/{id}/status` | Enable or disable a single candidate model |
 | `GET /api/v1/model-candidates/{id}` | Look up the model service a candidate belongs to, used for audit resource navigation |
 | `GET /api/v1/model-services/{id}/grants` | List organization/department/project grants of a model service |
 | `POST /api/v1/model-services/{id}/grants` | Add or update a grant; supports `read` and `invoke` |
 | `DELETE /api/v1/model-services/{id}/grants/{grantID}` | Revoke a grant |
+| `DELETE /api/v1/model-services/{id}/response-cache` | Synchronously purge a model service response cache, return `deleted`, and write an audit event |
 | `DELETE /api/v1/model-services/{id}` | Delete a model service |
+
+A model service accepts `response_cache` (`{"enabled":false,"ttl_seconds":600}`; `ttl_seconds` is 1-86400). When enabled, the data plane returns cached results for identical requests within the TTL and exposes `X-Omniflux-Cache: HIT/MISS/BYPASS`. A cache hit records `cost=0` and `cache_hit=true`. The purge endpoint requires `model_service:manage` and synchronously deletes keys with Redis `SCAN`.
 
 Model services default to `expose_router = false` so ordinary provider groups only expose their active concrete `upstream_model` IDs via `GET /v1/models` and `GET /v1beta/models` (internal or localized group names are never leaked as callable model IDs). Only services explicitly marked `expose_router = true` with a valid ASCII `router_model_id` (e.g. `omniflux/auto`) appear as an additional smart-router entry (`owned_by: "omniflux-router"`). Invalid IDs return 400 `SERVICE_ROUTER_MODEL_ID_INVALID` and organization duplicates return 409 `SERVICE_ROUTER_MODEL_ID_EXISTS`. By default, a model service is created with an organization-level `read + invoke` grant; after the organization grant is revoked, it can be opened only to specific departments or projects. `read` governs `GET /v1/models`, and `invoke` governs chat, embeddings, and agent execution; the project that owns the API Key determines the visible scope. Account and service lists additionally return the success rate, average latency, last call, number of available candidates, and health status for the last 24 hours; no traffic is marked "unverified", which is not the same as healthy.
 
@@ -300,10 +303,10 @@ Batch evaluation supports the deterministic rules `exact`, `contains`, and `rege
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /api/v1/usage/summary` | Usage summary; supports the same filters as details (including `protocol`), and aggregates by model / service / provider / `by_protocol` / route policy / error type / project / app / key / department / status / source alongside `total_cache_creation_tokens` |
-| `GET /api/v1/usage/records` | Paginated usage details; supports filtering by project / application / Key / model / status / source / `protocol` / time and includes `cache_creation_tokens` and `protocol` |
+| `GET /api/v1/usage/summary` | Usage summary; supports the same filters as details (including `protocol`), and aggregates by model / service / provider / `by_protocol` / route policy / error type / project / app / key / department / status / source alongside `cache_hits` and `total_cache_creation_tokens` |
+| `GET /api/v1/usage/records` | Paginated usage details; supports filtering by project / application / Key / model / status / source / `protocol` / time and includes `cache_hit`, `cache_creation_tokens`, and `protocol` |
 | `GET /api/v1/usage/trend` | Daily aggregated trend; supports the dimensions overview / model / model service / project / project+application / project+model service / project+model service+application / department+project / department+project+application / department+project+model service / department+project+model service+application / application / API Key / provider / department / status / source / route policy / error type |
-| `GET /api/v1/usage/records/export` | Export usage details as CSV using the current filters (24 columns including `protocol` and `cache_creation_tokens`) |
+| `GET /api/v1/usage/records/export` | Export usage details as CSV using the current filters (25 columns including `protocol`, `cache_creation_tokens`, and `cache_hit`) |
 | `GET /api/v1/audit-events` | Paginated audit events; supports filtering by identity / action / resource type (exact match) / result / time, and includes the affected resource's name and whether it still exists (`resource_exists`); `action` uses contains matching |
 | `GET /api/v1/audit-events/export` | Export audit events as CSV with `audit:read`; filters match the list endpoint, output columns are fixed as id, created_at, actor_type, actor_name, action, resource_type, resource_id, result, ip_address, user_agent, request_id, before_state, after_state, and the limit is 50,000 rows |
 | `GET /api/v1/audit-events/{id}` | Audit event details |

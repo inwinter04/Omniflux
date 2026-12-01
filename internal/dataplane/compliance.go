@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -45,10 +47,22 @@ func (d Deps) PayloadCompliance(next http.Handler) http.Handler {
 			limit = compliance.DefaultMaxPayloadBytes
 		}
 		requestCapture := newLimitedBuffer(limit)
-		r.Body = struct {
-			io.Reader
-			io.Closer
-		}{Reader: io.TeeReader(r.Body, requestCapture), Closer: r.Body}
+		requestBody := r.Body
+		if r.Method == http.MethodPost && strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+			// multipart 只留存文本字段;文件字节必须丢弃,避免合规库存储音频/文件内容。
+			texts, err := extractMultipartTexts(r)
+			if err != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			requestCapture.Write([]byte(texts))
+		} else {
+			requestBody = struct {
+				io.Reader
+				io.Closer
+			}{Reader: io.TeeReader(r.Body, requestCapture), Closer: r.Body}
+		}
+		r.Body = requestBody
 		requestID := uuid.New()
 		r = r.WithContext(context.WithValue(r.Context(), payloadRequestIDContextKey{}, requestID))
 		recorder := newPayloadResponseWriter(w, limit)
@@ -93,6 +107,28 @@ func (b *limitedBuffer) Len() int      { return b.buffer.Len() }
 func (b *limitedBuffer) Reset() {
 	b.buffer.Reset()
 	b.truncated = false
+}
+
+func extractMultipartTexts(r *http.Request) (string, error) {
+	_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		return "", err
+	}
+	form, err := multipart.NewReader(r.Body, params["boundary"]).ReadForm(32 * 1024 * 1024)
+	if err != nil {
+		return "", err
+	}
+	value := make(map[string]any, len(form.Value))
+	for key, values := range form.Value {
+		if len(values) > 0 {
+			value[key] = values[0]
+		}
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
 }
 
 func (b *limitedBuffer) String() string {

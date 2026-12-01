@@ -47,6 +47,7 @@ type finalUsage struct {
 	Currency            string
 	FirstTokenMS        *int
 	TotalMS             int
+	CacheHit            bool
 	UsageSource         *string
 	ErrorType           *string
 	ErrorMessage        *string
@@ -105,14 +106,14 @@ func (s usageStore) finalize(ctx context.Context, requestID uuid.UUID, f finalUs
 				input_tokens = $7, output_tokens = $8, cached_tokens = $9, reasoning_tokens = $10,
 				cost = $11, first_token_ms = $12, total_ms = $13, usage_source = $14,
 				error_type = $15, error_message = $16, cost_currency = COALESCE($17, cost_currency),
-				cache_creation_tokens = $18, protocol = COALESCE($19, protocol), finalized_at = now()
+				cache_creation_tokens = $18, protocol = COALESCE($19, protocol), cache_hit = $20, finalized_at = now()
 			WHERE request_id = $1 AND state = 'pending'
 		`, requestID, f.State, nullableInt(f.StatusCode), nullableUUID(f.CandidateID),
 			nullableString(f.Provider), nullableString(f.UpstreamModel),
 			f.InputTokens, f.OutputTokens, f.CachedTokens, f.ReasoningTokens,
 			f.Cost, nullableInt(f.FirstTokenMS), f.TotalMS, nullableString(f.UsageSource),
 			nullableString(f.ErrorType), nullableString(f.ErrorMessage), nullableString(&currency),
-			f.CacheCreationTokens, nullableStringValue(f.Protocol)); err != nil {
+			f.CacheCreationTokens, nullableStringValue(f.Protocol), f.CacheHit); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `

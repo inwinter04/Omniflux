@@ -585,6 +585,18 @@ export function apiProtocolText(protocol?: string | null) {
       return $t('business.protocol-openai-responses');
     case 'openai_embeddings':
       return $t('business.protocol-openai-embeddings');
+    case 'openai_rerank':
+      return $t('business.multimodalPricing.protocolRerank');
+    case 'openai_speech':
+      return $t('business.multimodalPricing.protocolSpeech');
+    case 'openai_transcriptions':
+      return $t('business.multimodalPricing.protocolTranscriptions');
+    case 'openai_images':
+      return $t('business.multimodalPricing.protocolImages');
+    case 'openai_files':
+      return $t('business.multimodalPricing.protocolFiles');
+    case 'openai_batches':
+      return $t('business.multimodalPricing.protocolBatches');
     case 'anthropic_messages':
       return $t('business.protocol-anthropic-messages');
     case 'gemini_native':

@@ -2,7 +2,10 @@ package dataplane
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -237,6 +240,79 @@ func TestValidateConstraintsJSON(t *testing.T) {
 	}
 }
 
+func TestInvalidConstraintsWarnsOnceAndMarksDecision(t *testing.T) {
+	previousLogger := slog.Default()
+	handler := &capturedLogHandler{}
+	slog.SetDefault(slog.New(handler))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
+	logCount := func() int {
+		handler.mu.Lock()
+		defer handler.mu.Unlock()
+		return len(handler.records)
+	}
+
+	// 空输入与空对象仍是正常的无约束语义,不应触发失效告警。
+	for _, raw := range [][]byte{nil, []byte("{}")} {
+		parsed := parsePolicyConstraints(raw)
+		if parsed.ParseError != nil {
+			t.Fatalf("raw %q should parse without error, got %v", raw, parsed.ParseError)
+		}
+	}
+	if got := logCount(); got != 0 {
+		t.Fatalf("empty constraints logged %d warnings, want 0", got)
+	}
+
+	invalid := parsePolicyConstraints([]byte(`{invalid`))
+	if invalid.ParseError == nil {
+		t.Fatal("invalid constraints should return a parse error")
+	}
+	if invalid.AllowedProviders != nil || invalid.BlockedProviders != nil ||
+		invalid.AllowedUpstreamModel != nil || invalid.BlockedUpstreamModel != nil ||
+		invalid.MaxCostPerMillion != nil {
+		t.Fatalf("invalid constraints must return empty constraints, got %+v", invalid.policyConstraints)
+	}
+
+	primary := testCandidate("invalid-constraints-primary", 1, 1, 10, 10, 0.5)
+	policy := defaultPolicy
+	policy.ID = "policy-invalid-constraints-once"
+	policy.Version = 7
+	policy.Constraints = invalid
+	decision := EvaluateRoute(routeChain{primary}, policy, RouteContext{}, nil, nil, 0)
+	if !decision.ConstraintsInvalid {
+		t.Fatal("decision should mark constraints invalid")
+	}
+	detail, err := json.Marshal(decision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedDetail map[string]any
+	if err := json.Unmarshal(detail, &decodedDetail); err != nil {
+		t.Fatal(err)
+	}
+	if decodedDetail["constraints_invalid"] != true {
+		t.Fatalf("decision_detail constraints_invalid = %#v, want true", decodedDetail["constraints_invalid"])
+	}
+	if got := logCount(); got != 1 {
+		t.Fatalf("first invalid decision logged %d warnings, want 1; records=%#v", got, handler.records)
+	}
+	if !strings.Contains(handler.records[0], "route policy constraints parse failed; routing without hard constraints") ||
+		!strings.Contains(handler.records[0], "policy_id=policy-invalid-constraints-once") ||
+		!strings.Contains(handler.records[0], "error=") {
+		t.Fatalf("invalid constraints warning missing required fields: %s", handler.records[0])
+	}
+
+	// 同一策略同一版本重复解析失败只保留第一次告警,决策仍持续标记约束失效。
+	policy.Constraints = parsePolicyConstraints([]byte(`{still-invalid`))
+	repeatDecision := EvaluateRoute(routeChain{primary}, policy, RouteContext{}, nil, nil, 0)
+	if !repeatDecision.ConstraintsInvalid {
+		t.Fatal("repeat decision should still mark constraints invalid")
+	}
+	if got := logCount(); got != 1 {
+		t.Fatalf("repeat invalid decision logged %d warnings, want 1; records=%#v", got, handler.records)
+	}
+}
+
 func TestLoadServiceAppliesConstraints(t *testing.T) {
 	// 约束过滤发生在 loadService 内:被过滤到 0 个候选时视为服务不可用。
 	cheap := testCandidate("cheap", 1, 1, 10, 10, 0.5)
@@ -285,7 +361,7 @@ func TestEvaluateRouteFXNormalizationAndCostCap(t *testing.T) {
 	policy.CompareCurrency = "USD"
 	policy.Weights = PresetWeights(StrategyCostFirst)
 	capUSD := 6.0
-	policy.Constraints = policyConstraints{MaxCostPerMillion: &capUSD}
+	policy.Constraints = parsedPolicyConstraints{policyConstraints: policyConstraints{MaxCostPerMillion: &capUSD}}
 
 	fxRates := map[string]float64{"USD": 1.0, "CNY": 7.2}
 	decision := EvaluateRoute([]candidate{usdExpensive, cnyCheap, cnyTooExpensive}, policy, RouteContext{}, nil, fxRates, 0)

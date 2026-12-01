@@ -28,7 +28,8 @@ Omniflux 是一个面向企业的 AI 服务控制平面,用于把分散在多个
 ## 特性
 
 - **统一模型服务**:通过逻辑模型服务隔离业务调用与真实上游模型,支持厂商套餐/地区、模型发现与批量选择、平台级代理治理（可为多个模型厂商共用或独立配置出站代理）、组织/部门/项目授权、独立启停和多维健康画像。
-- **多协议与多模态网关**:同时接入 OpenAI Responses/Chat、Anthropic Messages、Gemini Native 与 Embeddings,支持图文/PDF 输入、工具调用、跨协议回退与 SSE 流式输出。
+- **多协议与多模态网关**:同时接入 OpenAI Responses/Chat、Anthropic Messages、Gemini Native、Embeddings、重排、语音、图像与 Files/Batches,支持图文/PDF 输入、工具调用、跨协议回退与 SSE 流式输出。
+- **响应缓存**:模型服务可按 TTL 缓存多协议成功响应,命中请求跳过上游并零成本计量,支持单次 TTL/绕过、流式命中、Redis 清空与用量标记。
 - **内容安全 Guardrails**:按组织开启输入/输出检查,支持 PII 脱敏、密钥与提示注入识别、敏感词和自定义正则规则,默认关闭。
 - **余额与成本治理**:每个候选记录结算币种,USD、CNY 等多币种成本独立计量和汇总;账户余额保留原币种与单位,套餐限额展示已用/剩余比例和重置时间,避免货币、积分与额度窗口混淆。
 - **治理化路由**:基于硬约束、成本、质量、延迟与可靠性评分选择候选模型,支持条件规则、重试、熔断与 fallback,并记录路由决策。
@@ -111,6 +112,12 @@ go run ./cmd/omniflux
 | `POST /v1beta/models/{model}:streamGenerateContent` | Gemini Native 流式生成 |
 | `POST /v1beta/models/{model}:countTokens` | Gemini Native Token 计数 |
 | `POST /v1/embeddings` | 文本向量化接口 |
+| `POST /v1/rerank` | 文档重排接口 |
+| `POST /v1/audio/speech` | 语音合成接口 |
+| `POST /v1/audio/transcriptions` | 语音转写接口 |
+| `POST /v1/images/generations` | 图像生成接口 |
+| `/v1/files` | OpenAI Files 兼容上传、查询、下载与删除 |
+| `/v1/batches` | OpenAI Batches 兼容创建、查询、取消、删除与结果读取 |
 | `GET /v1/prompt-templates` | 已发布提示词模板列表 |
 | `GET /v1/prompt-templates/{name}` | 读取已发布提示词模板详情 |
 | `POST /v1/prompt-templates/{name}/render` | 渲染提示词模板(不调用模型) |

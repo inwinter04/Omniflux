@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"strings"
 
@@ -26,6 +27,13 @@ func (d Deps) Guardrail(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// 请求级指针让处理器和输出检查共享同一份待写缓存状态。
+		cacheState := responseCacheStateFrom(r)
+		if cacheState == nil {
+			cacheState = &responseCacheState{}
+			r = r.WithContext(withResponseCacheState(r.Context(), cacheState))
+		}
+
 		policy, err := guardrail.LoadPolicy(r.Context(), d.Pool, keyCtx.OrganizationID)
 		if err != nil {
 			d.writeGuardrailUnavailable(w, r, err)
@@ -40,12 +48,14 @@ func (d Deps) Guardrail(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		cacheState.guarded = engine.OutputActive()
 		d.serveGuarded(w, r, next, engine, keyCtx)
 	})
 }
 
 // serveGuarded 只负责已拿到 Engine 后的请求改写、输出缓冲和放行动作，便于不连数据库单测。
 func (d Deps) serveGuarded(w http.ResponseWriter, r *http.Request, next http.Handler, engine *guardrail.Engine, keyCtx apiKeyContext) {
+	cacheState := responseCacheStateFrom(r)
 	if engine.InputActive() {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxChatBodyBytes))
 		if err != nil {
@@ -56,13 +66,30 @@ func (d Deps) serveGuarded(w http.ResponseWriter, r *http.Request, next http.Han
 		// 后续 handler 和下方放行路径都必须还能读到原始请求体；只有确认脱敏后才替换字节。
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
+		contentType := strings.ToLower(r.Header.Get("Content-Type"))
 
 		var value any
-		decoder := json.NewDecoder(bytes.NewReader(body))
-		decoder.UseNumber()
-		if err := decoder.Decode(&value); err != nil {
-			next.ServeHTTP(w, r)
-			return
+		if strings.HasPrefix(contentType, "multipart/form-data") {
+			// multipart 只检查文本表单字段,音频/文件字节不进入规则引擎。
+			form, err := multipart.NewReader(bytes.NewReader(body), contentTypeBoundary(contentType)).ReadForm(32 * 1024 * 1024)
+			if err != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			text := make(map[string]any)
+			for key, values := range form.Value {
+				if len(values) > 0 {
+					text[key] = values[0]
+				}
+			}
+			value = text
+		} else {
+			decoder := json.NewDecoder(bytes.NewReader(body))
+			decoder.UseNumber()
+			if err := decoder.Decode(&value); err != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
 		}
 		decision := engine.InspectRequest(value)
 		if decision.Blocked != nil {
@@ -131,6 +158,17 @@ func (d Deps) serveGuarded(w http.ResponseWriter, r *http.Request, next http.Han
 		}
 	}
 	held.release()
+	cacheState.commit(r.Context())
+}
+
+func contentTypeBoundary(contentType string) string {
+	for _, part := range strings.Split(contentType, ";") {
+		part = strings.TrimSpace(part)
+		if value, found := strings.CutPrefix(part, "boundary="); found {
+			return strings.Trim(value, "\"")
+		}
+	}
+	return ""
 }
 
 func (d Deps) writeGuardrailUnavailable(w http.ResponseWriter, r *http.Request, err error) {

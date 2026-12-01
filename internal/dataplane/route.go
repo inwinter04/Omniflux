@@ -3,10 +3,12 @@ package dataplane
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"log/slog"
 	"math"
 	mrand "math/rand/v2"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/maximhq/bifrost/core/schemas"
@@ -54,7 +56,7 @@ type routePolicy struct {
 	FallbackLimit       int
 	ProviderTimeoutMS   int
 	FirstTokenTimeoutMS int
-	Constraints         policyConstraints
+	Constraints         parsedPolicyConstraints
 	Rules               []RouteRule
 	RetryPolicy         RetryPolicy
 	CircuitBreaker      CircuitBreakerPolicy
@@ -134,25 +136,26 @@ type CandidateEvaluation struct {
 
 // RouteDecision 是单次路由决策的结构化结果，供真实调用留痕与 Dry-Run 模拟器共用。
 type RouteDecision struct {
-	Chain             routeChain            `json:"-"`
-	ChainIDs          []string              `json:"chain_candidate_ids"`
-	PolicyID          string                `json:"policy_id,omitempty"`
-	PolicyVersion     int                   `json:"policy_version"`
-	Strategy          string                `json:"strategy"`
-	EffectiveStrategy string                `json:"effective_strategy"`
-	CompareCurrency   string                `json:"compare_currency"`
-	Weights           policyWeights         `json:"weights"`
-	MatchedRuleID     string                `json:"matched_rule_id,omitempty"`
-	MatchedRuleName   string                `json:"matched_rule_name,omitempty"`
-	RandomSeed        int64                 `json:"random_seed,omitempty"`
-	AffinityHit       bool                  `json:"affinity_hit,omitempty"`
-	StickyCandidateID string                `json:"sticky_candidate_id,omitempty"`
-	Orchestrator      *OrchestratorDecision `json:"orchestrator,omitempty"`
-	SessionKey        string                `json:"-"`
-	Protocol          string                `json:"-"`
-	Warnings          []string              `json:"warnings,omitempty"`
-	Reason            string                `json:"reason,omitempty"`
-	Evaluations       []CandidateEvaluation `json:"evaluations"`
+	Chain              routeChain            `json:"-"`
+	ChainIDs           []string              `json:"chain_candidate_ids"`
+	PolicyID           string                `json:"policy_id,omitempty"`
+	PolicyVersion      int                   `json:"policy_version"`
+	Strategy           string                `json:"strategy"`
+	EffectiveStrategy  string                `json:"effective_strategy"`
+	CompareCurrency    string                `json:"compare_currency"`
+	Weights            policyWeights         `json:"weights"`
+	MatchedRuleID      string                `json:"matched_rule_id,omitempty"`
+	MatchedRuleName    string                `json:"matched_rule_name,omitempty"`
+	RandomSeed         int64                 `json:"random_seed,omitempty"`
+	AffinityHit        bool                  `json:"affinity_hit,omitempty"`
+	StickyCandidateID  string                `json:"sticky_candidate_id,omitempty"`
+	Orchestrator       *OrchestratorDecision `json:"orchestrator,omitempty"`
+	SessionKey         string                `json:"-"`
+	Protocol           string                `json:"-"`
+	Warnings           []string              `json:"warnings,omitempty"`
+	Reason             string                `json:"reason,omitempty"`
+	ConstraintsInvalid bool                  `json:"constraints_invalid,omitempty"`
+	Evaluations        []CandidateEvaluation `json:"evaluations"`
 }
 
 // SimCandidate 与 EvaluateSimulation 为管理面模拟器与跨包调用提供无 DB 的纯路由接口。
@@ -209,6 +212,9 @@ func (p *SimPolicy) ApplyConstraintsJSON(raw []byte) {
 		return
 	}
 	c := parsePolicyConstraints(raw)
+	if c.ParseError != nil {
+		return
+	}
 	p.AllowedProviders = c.AllowedProviders
 	p.BlockedProviders = c.BlockedProviders
 	p.AllowedModels = c.AllowedUpstreamModel
@@ -262,13 +268,13 @@ func EvaluateSimulation(cands []SimCandidate, policy SimPolicy, reqCtx RouteCont
 		CompareCurrency: policy.CompareCurrency, Weights: policy.Weights,
 		FallbackLimit: policy.FallbackLimit, ProviderTimeoutMS: policy.ProviderTimeoutMS,
 		FirstTokenTimeoutMS: policy.FirstTokenTimeoutMS,
-		Constraints: policyConstraints{
+		Constraints: parsedPolicyConstraints{policyConstraints: policyConstraints{
 			AllowedProviders:     policy.AllowedProviders,
 			BlockedProviders:     policy.BlockedProviders,
 			AllowedUpstreamModel: policy.AllowedModels,
 			BlockedUpstreamModel: policy.BlockedModels,
 			MaxCostPerMillion:    policy.MaxCostPerMillion,
-		},
+		}},
 		Rules: policy.Rules, RetryPolicy: policy.RetryPolicy, CircuitBreaker: policy.CircuitBreaker,
 		SessionAffinity: policy.SessionAffinity, Orchestrator: policy.Orchestrator,
 	}
@@ -279,6 +285,26 @@ func EvaluateSimulation(cands []SimCandidate, policy SimPolicy, reqCtx RouteCont
 func selectChain(cands []candidate, policy routePolicy, scores *policyScores) routeChain {
 	decision := EvaluateRoute(cands, policy, RouteContext{}, scores, nil, 0)
 	return decision.Chain
+}
+
+// routePolicyKey 用于定位同一条策略的同一个版本。
+type routePolicyKey struct {
+	policyID string
+	version  int
+}
+
+// invalidConstraintWarnings 记录已经告警过的策略版本,进程重启后重新感知脏数据。
+var invalidConstraintWarnings sync.Map
+
+// warnRouteConstraintsInvalid 只对同一策略版本输出一次告警,避免每个请求都刷日志。
+// sync.Map 的 LoadOrStore 保证并发请求里只有一个调用方能抢占告警资格。
+func warnRouteConstraintsInvalid(policyID string, version int, parseErr error) {
+	key := routePolicyKey{policyID: policyID, version: version}
+	if _, loaded := invalidConstraintWarnings.LoadOrStore(key, struct{}{}); loaded {
+		return
+	}
+	slog.Default().Warn("route policy constraints parse failed; routing without hard constraints",
+		"policy_id", policyID, "policy_version", version, "error", parseErr)
 }
 
 // EvaluateRoute 执行完整路由决策（条件规则 → 硬约束与能力 → 熔断过滤 → 归一化评分/调度排序）。
@@ -307,14 +333,19 @@ func EvaluateRoute(cands []candidate, policy routePolicy, reqCtx RouteContext, s
 		seed = cryptoSeed()
 	}
 
+	// 解析失败的策略按无约束继续路由,同时在本次决策上留下可追溯的失效标记。
+	if policy.Constraints.ParseError != nil {
+		warnRouteConstraintsInvalid(policy.ID, policy.Version, policy.Constraints.ParseError)
+	}
 	decision := RouteDecision{
-		PolicyID:          policy.ID,
-		PolicyVersion:     policy.Version,
-		Strategy:          effStrategy,
-		EffectiveStrategy: effStrategy,
-		CompareCurrency:   compareCurrency,
-		Weights:           effWeights,
-		RandomSeed:        seed,
+		PolicyID:           policy.ID,
+		PolicyVersion:      policy.Version,
+		ConstraintsInvalid: policy.Constraints.ParseError != nil,
+		Strategy:           effStrategy,
+		EffectiveStrategy:  effStrategy,
+		CompareCurrency:    compareCurrency,
+		Weights:            effWeights,
+		RandomSeed:         seed,
 	}
 	if len(cands) == 0 {
 		return decision

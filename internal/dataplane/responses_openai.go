@@ -2,6 +2,7 @@ package dataplane
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,6 +21,10 @@ func (d Deps) Responses(w http.ResponseWriter, r *http.Request) {
 	keyCtx, ok := keyFromContext(r.Context())
 	if !ok {
 		writeProtocolError(w, r, http.StatusUnauthorized, "missing_api_key", "Missing API key. Provide Authorization: Bearer <key>.")
+		return
+	}
+	cacheBypass, cacheTTL, cacheOK := cacheControlFromRequest(w, r)
+	if !cacheOK {
 		return
 	}
 	var wireReq openai.OpenAIResponsesRequest
@@ -75,6 +80,20 @@ func (d Deps) Responses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	canonical, canonicalErr := canonicalResponsesRequest(bifrostReq)
+	if canonicalErr != nil {
+		writeProtocolError(w, r, http.StatusInternalServerError, "internal_error", "Failed to calculate response cache key.")
+		return
+	}
+	cacheState, cacheEntry, cacheHit, cacheOK := d.lookupUnifiedResponseCache(w, r, &keyCtx, svc, cacheBypass, cacheTTL, canonical)
+	if !cacheOK {
+		return
+	}
+	if cacheHit {
+		d.renderUnifiedResponseCacheHit(w, r, &keyCtx, svc, cacheEntry, requestedModel, reqCtx.SessionKey, ClientProtocolOpenAIResponses, isStream, false, start)
+		return
+	}
+
 	estOut := 2048
 	if bifrostReq.Params != nil && bifrostReq.Params.MaxOutputTokens != nil && *bifrostReq.Params.MaxOutputTokens > 0 {
 		estOut = *bifrostReq.Params.MaxOutputTokens
@@ -95,15 +114,15 @@ func (d Deps) Responses(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !isStream {
-		d.handleResponsesNonStream(r, w, requestID, keyCtx, svc, decision, requestedModel, bifrostReq, start)
+		d.handleResponsesNonStream(r, w, requestID, keyCtx, svc, decision, requestedModel, bifrostReq, start, cacheState)
 		return
 	}
-	d.handleResponsesStream(r, w, requestID, keyCtx, svc, decision, requestedModel, bifrostReq, reasoningSummaryMode, start)
+	d.handleResponsesStream(r, w, requestID, keyCtx, svc, decision, requestedModel, bifrostReq, reasoningSummaryMode, start, cacheState)
 }
 
 func (d Deps) handleResponsesNonStream(r *http.Request, w http.ResponseWriter, requestID uuid.UUID,
 	keyCtx apiKeyContext, svc resolvedService, decision RouteDecision, requestedModel string,
-	bifrostReq *schemas.BifrostResponsesRequest, start time.Time) {
+	bifrostReq *schemas.BifrostResponsesRequest, start time.Time, cacheState *responseCacheState) {
 	served, resp, attempts, bifrostErr := d.executeResponsesNonStreamChain(r.Context(), svc, decision.Chain, bifrostReq, nil)
 	if bifrostErr != nil {
 		d.recordChainFailureWithProtocol(r.Context(), &keyCtx, requestID, decision.Chain, attempts, bifrostErr, start, nil, usageSnapshot{}, ClientProtocolOpenAIResponses)
@@ -114,6 +133,14 @@ func (d Deps) handleResponsesNonStream(r *http.Request, w http.ResponseWriter, r
 	normalizeResponsesOutputItems(resp)
 	if requestedModel != "" {
 		resp.Model = requestedModel
+	}
+	if cacheState != nil {
+		if raw, err := json.Marshal(resp); err == nil {
+			cacheState.prepareWrite(r, responseCacheEntry{Kind: "responses", Response: raw, Candidate: responseCacheCandidateFrom(served), Usage: usageFromResponses(resp.Usage)})
+		}
+	}
+	if cacheState != nil && !cacheState.bypass {
+		setResponseCacheHeader(w, "MISS")
 	}
 	payload, err := sanitizeOpenAIResponsesPayload(resp)
 	if err != nil {
@@ -130,11 +157,14 @@ func (d Deps) handleResponsesNonStream(r *http.Request, w http.ResponseWriter, r
 
 func (d Deps) handleResponsesStream(r *http.Request, w http.ResponseWriter, requestID uuid.UUID,
 	keyCtx apiKeyContext, svc resolvedService, decision RouteDecision, requestedModel string,
-	bifrostReq *schemas.BifrostResponsesRequest, reasoningSummaryMode string, start time.Time) {
+	bifrostReq *schemas.BifrostResponsesRequest, reasoningSummaryMode string, start time.Time, cacheState *responseCacheState) {
 	winner, attempts, lastErr, lastTTFT, clientAborted := d.openResponsesStreamWinner(r, svc, decision, bifrostReq, nil)
 	if winner == nil {
 		d.handleResponsesStreamPreCommitFailure(r, w, requestID, keyCtx, decision, attempts, lastErr, lastTTFT, clientAborted, start, ClientProtocolOpenAIResponses)
 		return
+	}
+	if cacheState != nil && !cacheState.bypass {
+		setResponseCacheHeader(w, "MISS")
 	}
 	flusher, ok := commitSSEHeaders(w)
 	if !ok {
@@ -162,6 +192,7 @@ func (d Deps) handleResponsesStream(r *http.Request, w http.ResponseWriter, requ
 		}, snapshot)
 	}()
 	sawTerminalEvent := false
+	var cachedUnified *schemas.BifrostResponsesResponse
 	normalizer := newResponsesStreamNormalizer(reasoningSummaryMode)
 
 	var (
@@ -226,6 +257,10 @@ func (d Deps) handleResponsesStream(r *http.Request, w http.ResponseWriter, requ
 		}
 		if isResponsesTerminalEvent(ev) {
 			sawTerminalEvent = true
+		}
+		if ev.Response != nil && isResponsesTerminalEvent(ev) {
+			copied := *ev.Response
+			cachedUnified = &copied
 		}
 		if ev.Response != nil {
 			if requestedModel != "" {
@@ -378,6 +413,11 @@ func (d Deps) handleResponsesStream(r *http.Request, w http.ResponseWriter, requ
 	}
 	winner.Attempt.finish(record, snapshot)
 	attempts = append(attempts, record)
+	if cacheState != nil && cachedUnified != nil {
+		if raw, err := json.Marshal(cachedUnified); err == nil {
+			cacheState.prepareWrite(r, responseCacheEntry{Kind: "responses", Response: raw, Candidate: responseCacheCandidateFrom(winner.Candidate), Usage: snapshot})
+		}
+	}
 	d.finalizeResponsesUsage(r.Context(), requestID, keyCtx, svc, decision, winner.Candidate, attempts, snapshot, ClientProtocolOpenAIResponses, start, firstTokenMS)
 }
 

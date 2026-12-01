@@ -41,6 +41,18 @@ func protocolForPath(path string) string {
 		return ClientProtocolOpenAIResponses
 	case strings.HasPrefix(path, "/v1/messages"):
 		return ClientProtocolAnthropicMessages
+	case strings.HasPrefix(path, "/v1/rerank"):
+		return ClientProtocolOpenAIRerank
+	case strings.HasPrefix(path, "/v1/audio/speech"):
+		return ClientProtocolOpenAISpeech
+	case strings.HasPrefix(path, "/v1/audio/transcriptions"):
+		return ClientProtocolOpenAITranscriptions
+	case strings.HasPrefix(path, "/v1/images/generations"):
+		return ClientProtocolOpenAIImages
+	case strings.HasPrefix(path, "/v1/files"):
+		return ClientProtocolOpenAIFiles
+	case strings.HasPrefix(path, "/v1/batches"):
+		return ClientProtocolOpenAIBatches
 	case strings.HasPrefix(path, "/v1beta/models"):
 		return ClientProtocolGeminiNative
 	default:
@@ -92,7 +104,10 @@ func geminiRPCStatus(status int) string {
 // (OpenAI Chat/Responses, Anthropic Messages, or Gemini Native) while keeping X-Request-ID and stable reason/code.
 func writeProtocolError(w http.ResponseWriter, r *http.Request, status int, code, message string, opts ...apiErrorOptions) {
 	proto := clientProtocolFromRequest(r)
-	if proto == ClientProtocolOpenAIChat || proto == ClientProtocolOpenAIResponses {
+	switch proto {
+	case ClientProtocolOpenAIChat, ClientProtocolOpenAIResponses,
+		ClientProtocolOpenAIRerank, ClientProtocolOpenAISpeech, ClientProtocolOpenAITranscriptions,
+		ClientProtocolOpenAIImages, ClientProtocolOpenAIFiles, ClientProtocolOpenAIBatches:
 		apiError(w, status, code, message, opts...)
 		return
 	}
@@ -115,6 +130,10 @@ func writeProtocolError(w http.ResponseWriter, r *http.Request, status int, code
 	w.WriteHeader(status)
 
 	switch proto {
+	case ClientProtocolOpenAIRerank, ClientProtocolOpenAISpeech, ClientProtocolOpenAITranscriptions,
+		ClientProtocolOpenAIImages, ClientProtocolOpenAIFiles, ClientProtocolOpenAIBatches:
+		// 这些分支已在上方按 OpenAI 错误格式返回;保留防御逻辑,避免未来调整分派时静默丢失响应。
+		return
 	case ClientProtocolAnthropicMessages:
 		errBody := map[string]any{
 			"type":       anthropicErrorType(status),

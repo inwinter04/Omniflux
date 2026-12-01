@@ -17,17 +17,23 @@ type policyConstraints struct {
 	MaxCostPerMillion    *float64 `json:"max_cost_per_million,omitempty"`
 }
 
-// parsePolicyConstraints 解析策略约束;空 JSON 或解析失败都视为无约束。
-// 管理面在写入时已校验结构,这里对历史脏数据保持宽容。
-func parsePolicyConstraints(raw []byte) policyConstraints {
+// parsedPolicyConstraints 携带解析结果和解析错误,供路由调用方标记脏数据。
+type parsedPolicyConstraints struct {
+	policyConstraints
+	ParseError error
+}
+
+// parsePolicyConstraints 解析策略约束;空输入和空对象仍表示无约束。
+// 管理面在写入时已校验结构,解析失败只显式暴露给路由,继续保持宽容路由。
+func parsePolicyConstraints(raw []byte) parsedPolicyConstraints {
 	if len(raw) == 0 {
-		return policyConstraints{}
+		return parsedPolicyConstraints{}
 	}
 	var c policyConstraints
 	if err := json.Unmarshal(raw, &c); err != nil {
-		return policyConstraints{}
+		return parsedPolicyConstraints{ParseError: err}
 	}
-	return c
+	return parsedPolicyConstraints{policyConstraints: c}
 }
 
 // containsString 判断列表是否包含目标(精确匹配)。

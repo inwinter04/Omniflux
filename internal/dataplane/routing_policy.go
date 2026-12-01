@@ -36,14 +36,18 @@ var allowedStrategies = map[string]bool{
 }
 
 var allowedCapabilities = map[string]bool{
-	"vision":         true,
-	"tools":          true,
-	"reasoning":      true,
-	"json_mode":      true,
-	"streaming":      true,
-	"prompt_caching": true,
-	"responses_api":  true,
-	"pdf_input":      true,
+	"vision":           true,
+	"tools":            true,
+	"reasoning":        true,
+	"json_mode":        true,
+	"streaming":        true,
+	"prompt_caching":   true,
+	"responses_api":    true,
+	"pdf_input":        true,
+	"image_generation": true,
+	"speech":           true,
+	"transcription":    true,
+	"rerank":           true,
 }
 
 func IsAllowedStrategy(strategy string) bool {

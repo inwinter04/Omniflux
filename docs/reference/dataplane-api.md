@@ -30,12 +30,30 @@ Omniflux 数据面提供面向应用程序、Agent 与 **AI 编程客户端（Co
 | `POST /v1beta/models/{model}:streamGenerateContent` | Gemini Native 流式生成接口（支持 `?alt=sse` 与原生 JSON 数组分块流） | `invoke` |
 | `POST /v1beta/models/{model}:countTokens` | Gemini Native Token 计数接口（上游不支持时自动降级本地估算） | `invoke` |
 | `POST /v1/embeddings` | 文本向量化接口（兼容 OpenAI Embeddings 协议） | `invoke` |
+| `POST /v1/rerank` | 文档重排接口（兼容 Cohere/Jina `/rerank` 请求形态） | `invoke` |
+| `POST /v1/audio/speech` | 语音合成接口，返回上游音频字节 | `invoke` |
+| `POST /v1/audio/transcriptions` | 语音转写接口，支持 `text` / `json` / `verbose_json` | `invoke` |
+| `POST /v1/images/generations` | 图像生成接口，支持 `n`、`size`、`quality` 与 `url` / `b64_json` | `invoke` |
+| `POST /v1/files`、`GET /v1/files`、`GET /v1/files/{id}`、`DELETE /v1/files/{id}`、`GET /v1/files/{id}/content` | OpenAI Files 兼容接口；上传使用 `model` 路由提示 | `invoke` |
+| `POST /v1/batches`、`GET /v1/batches`、`GET /v1/batches/{id}`、`POST /v1/batches/{id}/cancel`、`DELETE /v1/batches/{id}`、`GET /v1/batches/{id}/results` | OpenAI Batches 兼容接口；创建使用 `model` 路由提示 | `invoke` |
 | `GET /v1/prompt-templates` | 获取当前项目被授权的已发布提示词模板列表 | `read` |
 | `GET /v1/prompt-templates/{name}` | 读取特定已发布提示词模板的配置详情与变量约束 | `read` |
 | `POST /v1/prompt-templates/{name}/render` | 传入变量渲染已发布提示词模板正文（不调用模型） | `invoke` |
 | `GET /v1/agents` | 获取当前项目被授权的已发布智能体列表 | `read` |
 | `GET /v1/agents/{name}` | 读取特定智能体的配置与发布详情 | `read` |
 | `POST /v1/agents/{name}/chat/completions` | 调用 Agent 进行多轮对话交互（会话上下文保持，支持流式） | `invoke` |
+
+## 多模态、文件与批量接口
+
+以下接口都沿用 API Key 鉴权、模型服务解析、候选回退、熔断、限流、预算、输入内容检查、OTel、指标与用量留痕。
+
+- **Rerank**: `model`、`query`、`documents`（字符串或对象）、`top_n`、`return_documents`；返回 `results[].index / relevance_score`。成本按上游返回的 token 用量与候选单价计算。
+- **Speech**: 返回上游音频字节；`Content-Type` 优先使用上游响应头，否则按 `response_format` 推导。字符/秒等非 token 用量不冒充 token；无可靠 token 单价时成本记 0。
+- **Transcriptions**: 上传 `file` 与 `model`，支持 `response_format=text/json/verbose_json`。按上游 token 计费；duration-only 用量保留在响应中但不转换成 token。
+- **Images**: 支持 `size`、`quality`、`n`、`response_format=url|b64_json`。上游返回图像 token 时按 token 单价计费；无对应 token 用量时成本记 0。
+- **Files / Batches**: 请求与响应转发到上游；响应中的 Bifrost 内部字段不透出。上传必须携带 multipart 字段 `model`，batch 创建必须携带 JSON 字段 `model`，其余 files/batches 操作携带 `?model=`。这是 Omniflux 的路由扩展。`/batches/{id}/results` 由 Bifrost 规范化结果逐行输出 NDJSON，不是上游字节级透传。`DELETE /v1/batches/{id}` 当前返回 HTTP 501 与 `error.code=unsupported_operation`，因为 Bifrost 的 OpenAI provider 将批量删除定义为不支持的操作；网关不把它伪装成上游 502。
+
+请求中的文本字段会执行 Guardrail；multipart 只检查并留存文本表单字段，音频与文件内容不写入合规载荷。
 
 ## AI 编程客户端接入示例
 
@@ -133,6 +151,21 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
     ]
   }'
 ```
+
+## 响应缓存
+
+模型服务开启 `response_cache` 后，以下数据面接口支持响应缓存：`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1beta/models/{model}:generateContent`、`/v1beta/models/{model}:streamGenerateContent` 与 `/v1/embeddings`。
+
+响应头 `X-Omniflux-Cache` 返回：
+
+- `HIT`: 直接返回缓存结果，不调用上游，`cost=0`，usage 使用缓存值，`cache_hit=true`。
+- `MISS`: 本次成功调用上游并写入缓存。
+- `BYPASS`: 请求要求绕过、上游失败、Redis 不可用或其他本次不应缓存的场景。
+- 未开启缓存的模型服务不返回该响应头。
+
+请求体可携带顶层 `cache` 字段：`"cache": false` 表示本次绕过且不写入；`"cache": {"ttl": 30}` 为单次覆盖 TTL（1–86400 秒）。非法值返回 400，`reason` 为 `invalid_cache` 或 `invalid_cache_ttl`。该字段会先从转发请求中剥离。
+
+缓存键使用组织 ID、模型服务 ID 与规范化后的统一请求计算 SHA-256；流式标志和 `stream_options` 不参与键，消息、输入、系统指令、工具、采样参数、响应格式与透传输出参数参与键。请求与响应内容安全拦截不写缓存，输入脱敏后按脱敏内容计算键。命中仍执行限流、并发限制、硬预算校验和输出内容安全检查；命中不做预算预占，也不结算上游成本。
 
 ## 按协议适配的错误响应与机器字段
 

@@ -153,6 +153,12 @@ const protocolFilterOptions = computed(() => [
   { label: $t('business.protocol-openai-chat'), value: 'openai_chat' },
   { label: $t('business.protocol-openai-responses'), value: 'openai_responses' },
   { label: $t('business.protocol-openai-embeddings'), value: 'openai_embeddings' },
+  { label: $t('business.multimodalPricing.protocolRerank'), value: 'openai_rerank' },
+  { label: $t('business.multimodalPricing.protocolSpeech'), value: 'openai_speech' },
+  { label: $t('business.multimodalPricing.protocolTranscriptions'), value: 'openai_transcriptions' },
+  { label: $t('business.multimodalPricing.protocolImages'), value: 'openai_images' },
+  { label: $t('business.multimodalPricing.protocolFiles'), value: 'openai_files' },
+  { label: $t('business.multimodalPricing.protocolBatches'), value: 'openai_batches' },
   { label: $t('business.protocol-anthropic-messages'), value: 'anthropic_messages' },
   { label: $t('business.protocol-gemini-native'), value: 'gemini_native' }
 ]);

@@ -30,12 +30,30 @@ Clients may authenticate with their native credential header or query format usi
 | `POST /v1beta/models/{model}:streamGenerateContent` | Gemini Native streaming generation (`?alt=sse` or JSON array chunks) | `invoke` |
 | `POST /v1beta/models/{model}:countTokens` | Gemini Native token counting (falls back to local estimation if unsupported upstream) | `invoke` |
 | `POST /v1/embeddings` | Text embeddings | `invoke` |
+| `POST /v1/rerank` | Cohere/Jina-compatible reranking | `invoke` |
+| `POST /v1/audio/speech` | Speech synthesis; returns upstream audio bytes | `invoke` |
+| `POST /v1/audio/transcriptions` | Audio transcription; supports `text`, `json`, and `verbose_json` | `invoke` |
+| `POST /v1/images/generations` | Image generation; supports `n`, `size`, `quality`, and `url` / `b64_json` | `invoke` |
+| `POST /v1/files`, `GET /v1/files`, `GET /v1/files/{id}`, `DELETE /v1/files/{id}`, `GET /v1/files/{id}/content` | OpenAI Files-compatible APIs; upload uses `model` as a routing hint | `invoke` |
+| `POST /v1/batches`, `GET /v1/batches`, `GET /v1/batches/{id}`, `POST /v1/batches/{id}/cancel`, `DELETE /v1/batches/{id}`, `GET /v1/batches/{id}/results` | OpenAI Batches-compatible APIs; creation uses `model` as a routing hint | `invoke` |
 | `GET /v1/prompt-templates` | List authorized published prompt templates | `read` |
 | `GET /v1/prompt-templates/{name}` | Retrieve details for a published prompt template | `read` |
 | `POST /v1/prompt-templates/{name}/render` | Render template variables without invoking models | `invoke` |
 | `GET /v1/agents` | List authorized published agents | `read` |
 | `GET /v1/agents/{name}` | Retrieve details for a published agent | `read` |
 | `POST /v1/agents/{name}/chat/completions` | Stateful multi-turn agent conversation | `invoke` |
+
+## Multimodal, File, and Batch APIs
+
+All new APIs inherit API-key authentication, model-service resolution, candidate fallback, circuit breaking, rate limiting, budgets, input guardrails, OpenTelemetry, metrics, and usage attribution.
+
+- **Rerank**: accepts `model`, `query`, `documents` (strings or objects), `top_n`, and `return_documents`; returns `results[].index / relevance_score`. Cost uses upstream token usage and candidate token prices.
+- **Speech**: returns upstream audio bytes. `Content-Type` prefers the upstream response header and otherwise follows `response_format`. Character/second usage is not reported as tokens; cost is 0 when no reliable token price exists.
+- **Transcriptions**: uploads `file` plus `model` and supports `response_format=text/json/verbose_json`. Token usage is priced normally; duration-only usage remains response data and is not converted into tokens.
+- **Images**: accepts `size`, `quality`, `n`, and `response_format=url|b64_json`. Image-token usage is priced normally; cost is 0 when no token usage is available.
+- **Files / Batches**: forwards normalized requests/responses to the upstream without exposing Bifrost internal fields. Upload multipart forms require `model`; batch creation requires JSON `model`; all other files/batches operations require `?model=`. This is an Omniflux routing extension. `/batches/{id}/results` emits Bifrost-normalized results as NDJSON and is not byte-for-byte passthrough. `DELETE /v1/batches/{id}` currently returns HTTP 501 with `error.code=unsupported_operation` because the Bifrost OpenAI provider defines batch deletion as unsupported; it is deliberately not mapped to an upstream 502.
+
+Text fields receive Guardrail checks. For multipart requests, only text form fields are inspected and retained; audio/file bytes are not stored in compliance payloads.
 
 ## AI Coding Client Quick Connect
 
@@ -129,6 +147,21 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
     ]
   }'
 ```
+
+## Response Cache
+
+After `response_cache` is enabled on a model service, these data-plane endpoints support response caching: `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1beta/models/{model}:generateContent`, `/v1beta/models/{model}:streamGenerateContent`, and `/v1/embeddings`.
+
+The `X-Omniflux-Cache` response header returns:
+
+- `HIT`: The cached result is returned without an upstream call; `cost=0`, cached usage is reused, and `cache_hit=true`.
+- `MISS`: The upstream call succeeded and its response was written to cache.
+- `BYPASS`: The request asked to bypass, the upstream failed, Redis was unavailable, or this response must not be cached.
+- A model service with response caching disabled does not send this header.
+
+The request body may contain a top-level `cache` field: `"cache": false` bypasses this request and does not write; `"cache": {"ttl": 30}` overrides the TTL for this request (1-86400 seconds). Invalid values return 400 with reason `invalid_cache` or `invalid_cache_ttl`. The field is stripped before forwarding.
+
+The cache key is a SHA-256 of organization ID, model service ID, and the normalized unified request. Stream flags and `stream_options` are excluded; messages/input, system instructions, tools, sampling parameters, response format, and output-affecting passthrough parameters are included. Guardrail blocks on request or response content are not cached; redacted input uses the redacted content in the key. Hits still pass rate limits, concurrency limits, hard-budget checks, and output guardrails; they do not reserve a budget or settle upstream cost.
 
 ## Protocol-Native Error Format
 

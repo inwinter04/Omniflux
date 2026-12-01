@@ -206,7 +206,7 @@ func (d Deps) resolveAuthorizedTarget(ctx context.Context, keyCtx apiKeyContext,
 	}
 
 	rows, err := d.Pool.Query(ctx, `
-		SELECT s.id, s.route_policy_id,
+		SELECT s.id, s.route_policy_id, s.response_cache,
 		       c.id, a.provider, COALESCE(a.api_protocol, ''), a.id::text, a.name, c.upstream_model,
 		       c.priority, c.weight, c.input_cost_per_million, c.output_cost_per_million,
 		       c.cache_read_cost_per_million, c.cache_write_cost_per_million,
@@ -236,6 +236,7 @@ func (d Deps) resolveAuthorizedTarget(ctx context.Context, keyCtx apiKeyContext,
 	defer rows.Close()
 
 	var resolved resolvedService
+	var cacheRaw []byte
 	seenAccModel := make(map[string]bool)
 	for rows.Next() {
 		var (
@@ -244,7 +245,7 @@ func (d Deps) resolveAuthorizedTarget(ctx context.Context, keyCtx apiKeyContext,
 			c         candidate
 		)
 		if err := rows.Scan(
-			&serviceID, &policyID,
+			&serviceID, &policyID, &cacheRaw,
 			&c.ID, &c.Provider, &c.APIProtocol, &c.AccountID, &c.AccountName, &c.UpstreamModel,
 			&c.Priority, &c.Weight, &c.InputCostPerM, &c.OutputCostPerM,
 			&c.CacheReadCostPerM, &c.CacheWriteCostPerM,
@@ -254,9 +255,14 @@ func (d Deps) resolveAuthorizedTarget(ctx context.Context, keyCtx apiKeyContext,
 			return resolvedService{}, false, false, err
 		}
 		if resolved.ID == uuid.Nil {
+			cfg, ok := decodeResponseCacheConfig(cacheRaw)
+			if !ok {
+				return resolvedService{}, false, false, fmt.Errorf("invalid model service response cache")
+			}
 			resolved.ID = serviceID
 			resolved.Name = target
 			resolved.PolicyID = policyID
+			resolved.ResponseCache = cfg
 		}
 		dedupeKey := c.AccountID + "\x00" + c.UpstreamModel
 		if seenAccModel[dedupeKey] {

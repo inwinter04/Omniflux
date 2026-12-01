@@ -236,9 +236,9 @@ func (d Deps) ChatAgent(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Agent-Version", strconv.Itoa(run.Version))
 	w.Header().Set("X-Agent-Version-Id", run.VersionID.String())
 	if body.Stream {
-		d.handleStreamChain(r, w, run.RunID, &keyCtx, svc, decision, name, run.Input, params, start, observer)
+		d.handleStreamChain(r, w, run.RunID, &keyCtx, svc, decision, name, run.Input, params, start, observer, nil)
 	} else {
-		d.handleNonStreamChain(r, w, run.RunID, &keyCtx, svc, decision, name, run.Input, params, start, observer)
+		d.handleNonStreamChain(r, w, run.RunID, &keyCtx, svc, decision, name, run.Input, params, start, observer, nil)
 	}
 	d.auditAgentChat(r, keyCtx, agentID, run, runStatus)
 }

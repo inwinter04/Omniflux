@@ -278,6 +278,14 @@ export function fetchDeleteModelService(id: string) {
   return request({ url: `/model-services/${id}`, method: 'delete' });
 }
 
+/** Remove every cached response for a model service */
+export function fetchPurgeModelServiceResponseCache(id: string) {
+  return request<{ deleted: number }>({
+    url: `/model-services/${id}/response-cache`,
+    method: 'delete'
+  });
+}
+
 /** Get API keys of the current organization (no secret material) */
 export function fetchApiKeys() {
   return request<Api.Management.ApiKey[]>({ url: '/api-keys' });

@@ -1771,6 +1771,18 @@ const local: App.I18n.Schema = {
     'strategy-strict-failover': '严格主备故障转移',
     'source-agent-api': '智能体 API',
     'source-route-playground': '路由在线体验',
+    multimodalPricing: {
+      imageGeneration: '图像生成 (image_generation)',
+      speech: '语音合成 (speech)',
+      transcription: '语音转写 (transcription)',
+      rerank: '重排 (rerank)',
+      protocolRerank: 'OpenAI Rerank',
+      protocolSpeech: 'OpenAI Speech',
+      protocolTranscriptions: 'OpenAI Transcriptions',
+      protocolImages: 'OpenAI Images',
+      protocolFiles: 'OpenAI Files',
+      protocolBatches: 'OpenAI Batches'
+    },
     'cap-vision': '视觉理解 (Vision)',
     'cap-tools': '函数调用 (Tools)',
     'cap-reasoning': '深度推理 (Reasoning)',
@@ -2143,6 +2155,14 @@ const local: App.I18n.Schema = {
       'secret-keep-placeholder': '留空保留现有加签密钥'
     },
     'not-configured': '未配置',
+    responseCache: {
+      title: '响应缓存',
+      ttlSeconds: '有效期（秒）',
+      ttlInvalid: '有效期必须是 1 到 86400 之间的整数秒',
+      purge: '清空缓存',
+      purgeConfirm: '清空后，相同请求在有效期内将重新调用上游。确认清空？',
+      purged: '响应缓存已清空'
+    },
     costAlerts: {
       forecastTitle: '预计超支告警',
       forecastDescription: '按当前消耗速度推算，窗口结束时会超过预算的 {percent}%。',

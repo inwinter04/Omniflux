@@ -28,7 +28,8 @@ Starting from v0.1.0, Omniflux is in a stabilization phase; breaking changes to 
 ## Features
 
 - **Unified model services** — separate business-facing logical models from provider deployments, with plan/region presets, automatic model discovery and batch selection, platform-level proxy governance with shared or provider-specific outbound proxies, organization/department/project grants, independent status controls, and multidimensional health insights.
-- **Multi-protocol multimodal gateway** — expose OpenAI Responses/Chat, Anthropic Messages, Gemini Native, and Embeddings with image/PDF input, tool calls, cross-protocol fallback, and SSE streaming.
+- **Multi-protocol multimodal gateway** — expose OpenAI Responses/Chat, Anthropic Messages, Gemini Native, Embeddings, reranking, speech, images, and Files/Batches with image/PDF input, tool calls, cross-protocol fallback, and SSE streaming.
+- **Response caching** — cache successful multi-protocol responses per model service and TTL, skip upstream on hits with zero-cost metering, and support per-request TTL/bypass, streaming hits, Redis purging, and usage flags.
 - **Content Guardrails** — enable per-organization input/output checks for PII redaction, secrets, prompt injection, blocked keywords, and custom regex rules, disabled by default.
 - **Balance and cost governance** — record a settlement currency on each candidate, meter and aggregate USD, CNY, and other currencies independently, preserve original balance units, and keep quota-window usage and reset times distinct from monetary balances.
 - **Governed routing** — select candidates using hard constraints plus cost, quality, latency, and reliability scores, with conditional rules, retries, circuit breaking, and fallback.
@@ -111,6 +112,12 @@ Business systems call the unified multi-protocol API with an API key:
 | `POST /v1beta/models/{model}:streamGenerateContent` | Gemini Native streaming generation |
 | `POST /v1beta/models/{model}:countTokens` | Gemini Native token counting |
 | `POST /v1/embeddings` | Text embeddings |
+| `POST /v1/rerank` | Document reranking |
+| `POST /v1/audio/speech` | Speech synthesis |
+| `POST /v1/audio/transcriptions` | Audio transcription |
+| `POST /v1/images/generations` | Image generation |
+| `/v1/files` | OpenAI-compatible file upload, lookup, download, and deletion |
+| `/v1/batches` | OpenAI-compatible batch create, lookup, cancel, delete, and results |
 | `GET /v1/prompt-templates` | List published prompt templates |
 | `GET /v1/prompt-templates/{name}` | Retrieve a published prompt template |
 | `POST /v1/prompt-templates/{name}/render` | Render a template without invoking a model |

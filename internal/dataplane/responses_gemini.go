@@ -81,6 +81,10 @@ func (d Deps) GeminiModelAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cacheBypass, cacheTTL, cacheOK := cacheControlFromRequest(w, r)
+	if !cacheOK {
+		return
+	}
 	var wireReq gemini.GeminiGenerationRequest
 	if _, ok := readJSONBody(w, r, &wireReq); !ok {
 		return
@@ -116,6 +120,20 @@ func (d Deps) GeminiModelAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	canonical, canonicalErr := canonicalResponsesRequest(bifrostReq)
+	if canonicalErr != nil {
+		writeProtocolError(w, r, http.StatusInternalServerError, "internal_error", "Failed to calculate response cache key.")
+		return
+	}
+	cacheState, cacheEntry, cacheHit, cacheOK := d.lookupUnifiedResponseCache(w, r, &keyCtx, svc, cacheBypass, cacheTTL, canonical)
+	if !cacheOK {
+		return
+	}
+	if cacheHit {
+		d.renderUnifiedResponseCacheHit(w, r, &keyCtx, svc, cacheEntry, requestedModel, reqCtx.SessionKey, ClientProtocolGeminiNative, wireReq.Stream, strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("alt")), "sse"), start)
+		return
+	}
+
 	estOut := 2048
 	if bifrostReq.Params != nil && bifrostReq.Params.MaxOutputTokens != nil && *bifrostReq.Params.MaxOutputTokens > 0 {
 		estOut = *bifrostReq.Params.MaxOutputTokens
@@ -136,10 +154,10 @@ func (d Deps) GeminiModelAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !wireReq.Stream {
-		d.handleGeminiNonStream(r, w, requestID, keyCtx, svc, decision, requestedModel, bifrostReq, start)
+		d.handleGeminiNonStream(r, w, requestID, keyCtx, svc, decision, requestedModel, bifrostReq, start, cacheState)
 		return
 	}
-	d.handleGeminiStream(r, w, requestID, keyCtx, svc, decision, requestedModel, bifrostReq, start)
+	d.handleGeminiStream(r, w, requestID, keyCtx, svc, decision, requestedModel, bifrostReq, start, cacheState)
 }
 
 func (d Deps) handleGeminiCountTokens(r *http.Request, w http.ResponseWriter, keyCtx apiKeyContext,
@@ -183,7 +201,7 @@ func (d Deps) handleGeminiCountTokens(r *http.Request, w http.ResponseWriter, ke
 
 func (d Deps) handleGeminiNonStream(r *http.Request, w http.ResponseWriter, requestID uuid.UUID,
 	keyCtx apiKeyContext, svc resolvedService, decision RouteDecision, requestedModel string,
-	bifrostReq *schemas.BifrostResponsesRequest, start time.Time) {
+	bifrostReq *schemas.BifrostResponsesRequest, start time.Time, cacheState *responseCacheState) {
 	served, resp, attempts, bifrostErr := d.executeResponsesNonStreamChain(r.Context(), svc, decision.Chain, bifrostReq, nil)
 	if bifrostErr != nil {
 		d.recordChainFailureWithProtocol(r.Context(), &keyCtx, requestID, decision.Chain, attempts, bifrostErr, start, nil, usageSnapshot{}, ClientProtocolGeminiNative)
@@ -199,6 +217,11 @@ func (d Deps) handleGeminiNonStream(r *http.Request, w http.ResponseWriter, requ
 	if requestedModel != "" {
 		out.ModelVersion = requestedModel
 	}
+	if cacheState != nil {
+		if raw, err := json.Marshal(resp); err == nil {
+			cacheState.prepareWrite(r, responseCacheEntry{Kind: "responses", Response: raw, Candidate: responseCacheCandidateFrom(served), Usage: usageFromResponses(resp.Usage)})
+		}
+	}
 	writeJSON(w, http.StatusOK, out)
 
 	snap := usageFromResponses(resp.Usage)
@@ -207,7 +230,7 @@ func (d Deps) handleGeminiNonStream(r *http.Request, w http.ResponseWriter, requ
 
 func (d Deps) handleGeminiStream(r *http.Request, w http.ResponseWriter, requestID uuid.UUID,
 	keyCtx apiKeyContext, svc resolvedService, decision RouteDecision, requestedModel string,
-	bifrostReq *schemas.BifrostResponsesRequest, start time.Time) {
+	bifrostReq *schemas.BifrostResponsesRequest, start time.Time, cacheState *responseCacheState) {
 	winner, attempts, lastErr, lastTTFT, clientAborted := d.openResponsesStreamWinner(r, svc, decision, bifrostReq, nil)
 	if winner == nil {
 		d.handleResponsesStreamPreCommitFailure(r, w, requestID, keyCtx, decision, attempts, lastErr, lastTTFT, clientAborted, start, ClientProtocolGeminiNative)
@@ -222,6 +245,9 @@ func (d Deps) handleGeminiStream(r *http.Request, w http.ResponseWriter, request
 		writeProtocolError(w, r, http.StatusInternalServerError, "internal_error", "The current connection does not support streaming responses.",
 			apiErrorOptions{Reason: "streaming_unsupported"})
 		return
+	}
+	if cacheState != nil && !cacheState.bypass {
+		setResponseCacheHeader(w, "MISS")
 	}
 	if useSSE {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -256,6 +282,7 @@ func (d Deps) handleGeminiStream(r *http.Request, w http.ResponseWriter, request
 	state := gemini.NewBifrostToGeminiStreamState()
 	wroteAnyChunk := false
 	sawTerminalEvent := false
+	var cachedUnified *schemas.BifrostResponsesResponse
 
 	emitEvent := func(ev *schemas.BifrostResponsesStreamResponse) bool {
 		if ev == nil {
@@ -263,6 +290,12 @@ func (d Deps) handleGeminiStream(r *http.Request, w http.ResponseWriter, request
 		}
 		if isResponsesTerminalEvent(ev) {
 			sawTerminalEvent = true
+		}
+		if ev.Response != nil {
+			if isResponsesTerminalEvent(ev) {
+				copied := *ev.Response
+				cachedUnified = &copied
+			}
 		}
 		if ev.Response != nil && ev.Response.Usage != nil {
 			mergeUsageSnapshot(&snapshot, usageFromResponses(ev.Response.Usage))
@@ -424,5 +457,10 @@ func (d Deps) handleGeminiStream(r *http.Request, w http.ResponseWriter, request
 	}
 	winner.Attempt.finish(record, snapshot)
 	attempts = append(attempts, record)
+	if cacheState != nil && cachedUnified != nil {
+		if raw, err := json.Marshal(cachedUnified); err == nil {
+			cacheState.prepareWrite(r, responseCacheEntry{Kind: "responses", Response: raw, Candidate: responseCacheCandidateFrom(winner.Candidate), Usage: snapshot})
+		}
+	}
 	d.finalizeResponsesUsage(r.Context(), requestID, keyCtx, svc, decision, winner.Candidate, attempts, snapshot, ClientProtocolGeminiNative, start, firstTokenMS)
 }

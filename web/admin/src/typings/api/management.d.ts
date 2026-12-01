@@ -674,12 +674,18 @@ declare namespace Api {
       status: string;
     }
 
+    interface ResponseCacheConfig {
+      enabled: boolean;
+      ttl_seconds: number;
+    }
+
     interface ModelService {
       id: string;
       name: string;
       expose_router: boolean;
       router_model_id: string | null;
       route_policy_id: string | null;
+      response_cache: ResponseCacheConfig;
       status: string;
       success_rate_24h: number | null;
       requests_24h: number;
@@ -725,6 +731,7 @@ declare namespace Api {
       expose_router?: boolean;
       router_model_id?: string | null;
       route_policy_id?: string | null;
+      response_cache?: ResponseCacheConfig;
       candidates: CreateCandidateParams[];
     }
 
@@ -1190,6 +1197,7 @@ declare namespace Api {
       total_requests: number;
       success_requests: number;
       failed_requests: number;
+      cache_hits: number;
       total_input_tokens: number;
       total_output_tokens: number;
       total_cache_creation_tokens?: number;
@@ -1220,6 +1228,7 @@ declare namespace Api {
       model_service: string;
       route_policy_id: string | null;
       state: string;
+      cache_hit: boolean;
       status_code: number | null;
       provider: string | null;
       upstream_model: string | null;

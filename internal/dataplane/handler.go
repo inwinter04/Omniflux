@@ -47,10 +47,11 @@ type Deps struct {
 	QueryUpstreamBalances func(ctx context.Context, orgID, projectID uuid.UUID) ([]UpstreamQuotaItem, error)
 	Streams               *StreamTracker
 
-	rateLimiter *rateLimiter
-	concurrency *concurrencyLimiter
-	breaker     *CandidateBreaker
-	affinity    *sessionAffinityStore
+	rateLimiter   *rateLimiter
+	concurrency   *concurrencyLimiter
+	breaker       *CandidateBreaker
+	affinity      *sessionAffinityStore
+	responseCache *responseCacheStore
 }
 
 // SetCircuitOpenAlert 装配熔断开启回调;回调先查候选组织,再写入隔离的告警事件。
@@ -99,6 +100,7 @@ func (d *Deps) SetRateLimit(client *redis.Client, limit int) {
 	d.concurrency = newConcurrencyLimiter(client)
 	d.breaker = NewCandidateBreaker(client)
 	d.affinity = newSessionAffinityStore(client)
+	d.responseCache = newResponseCacheStore(client, d.Logger)
 }
 
 // RateLimit 提供与 SetRateLimit 配套的 API Key 基础限流中间件。

@@ -94,11 +94,12 @@ func parseChatRequest(w http.ResponseWriter, r *http.Request) (chatRequestMeta, 
 
 // resolvedService 是数据库中解析出的模型服务与候选集合。
 type resolvedService struct {
-	ID         uuid.UUID
-	Name       string
-	PolicyID   *uuid.UUID
-	Policy     routePolicy
-	Candidates []candidate
+	ID            uuid.UUID
+	Name          string
+	PolicyID      *uuid.UUID
+	Policy        routePolicy
+	Candidates    []candidate
+	ResponseCache ResponseCacheConfig
 }
 
 // parsePolicyWeights 解析 route_policies.weights JSON;缺省键按 0 处理,空对象返回空权重。
@@ -257,16 +258,22 @@ func (d Deps) loadService(ctx context.Context, orgID uuid.UUID, name string) (re
 func (d Deps) loadServiceWithPolicyOverride(ctx context.Context, orgID uuid.UUID, name string, policyOverride *uuid.UUID) (resolvedService, bool, error) {
 	svc := resolvedService{}
 	var policyID *uuid.UUID
+	var cacheRaw []byte
 	err := d.Pool.QueryRow(ctx, `
-		SELECT id, name, route_policy_id FROM model_services
+		SELECT id, name, route_policy_id, response_cache FROM model_services
 		WHERE organization_id = $1 AND name = $2 AND status = 'active'
-	`, orgID, name).Scan(&svc.ID, &svc.Name, &policyID)
+	`, orgID, name).Scan(&svc.ID, &svc.Name, &policyID, &cacheRaw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return svc, false, nil
 	}
 	if err != nil {
 		return svc, false, err
 	}
+	cfg, ok := decodeResponseCacheConfig(cacheRaw)
+	if !ok {
+		return svc, false, fmt.Errorf("invalid model service response cache")
+	}
+	svc.ResponseCache = cfg
 	return d.loadServiceCandidatesAndPolicy(ctx, orgID, svc, policyID, policyOverride)
 }
 
@@ -274,16 +281,22 @@ func (d Deps) loadServiceWithPolicyOverride(ctx context.Context, orgID uuid.UUID
 func (d Deps) loadRouterService(ctx context.Context, orgID uuid.UUID, routerModelID string) (resolvedService, bool, error) {
 	svc := resolvedService{}
 	var policyID *uuid.UUID
+	var cacheRaw []byte
 	err := d.Pool.QueryRow(ctx, `
-		SELECT id, COALESCE(router_model_id, name), route_policy_id FROM model_services
+		SELECT id, COALESCE(router_model_id, name), route_policy_id, response_cache FROM model_services
 		WHERE organization_id = $1 AND expose_router = true AND router_model_id = $2 AND status = 'active'
-	`, orgID, routerModelID).Scan(&svc.ID, &svc.Name, &policyID)
+	`, orgID, routerModelID).Scan(&svc.ID, &svc.Name, &policyID, &cacheRaw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return svc, false, nil
 	}
 	if err != nil {
 		return svc, false, err
 	}
+	cfg, ok := decodeResponseCacheConfig(cacheRaw)
+	if !ok {
+		return svc, false, fmt.Errorf("invalid model service response cache")
+	}
+	svc.ResponseCache = cfg
 	return d.loadServiceCandidatesAndPolicy(ctx, orgID, svc, policyID, nil)
 }
 
@@ -360,6 +373,10 @@ func (d Deps) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusUnauthorized, "missing_api_key", "Missing API key. Provide Authorization: Bearer <key>.")
 		return
 	}
+	cacheBypass, cacheTTL, ok := cacheControlFromRequest(w, r)
+	if !ok {
+		return
+	}
 	meta, input, ok := parseChatRequest(w, r)
 	if !ok {
 		return
@@ -383,8 +400,22 @@ func (d Deps) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reqCtx := ExtractChatRouteContext(meta, keyCtx, r.Header)
 	sessionKey := deriveChatSessionKey(r, meta, svc.Policy.SessionAffinity.KeyStrategy)
+	requestID := requestIDFromContext(r.Context())
+	cacheState, cacheEntry, cacheHit, ok := d.lookupChatResponseCache(w, r, &keyCtx, svc, cacheBypass, cacheTTL, meta.Model, input, meta.Params, sessionKey)
+	if !ok {
+		return
+	}
+	if cacheHit {
+		if meta.Stream {
+			d.renderChatStreamResponseCacheHit(w, r, requestID, &keyCtx, svc, cacheEntry, meta.Model, sessionKey, start)
+		} else {
+			d.renderChatResponseCacheHit(w, r, requestID, &keyCtx, svc, cacheEntry, meta.Model, sessionKey, start)
+		}
+		return
+	}
+
+	reqCtx := ExtractChatRouteContext(meta, keyCtx, r.Header)
 	d.applyBudgetSoftDowngrade(r.Context(), keyCtx, &reqCtx)
 	reqCtx.SessionKey = sessionKey
 	if svc.Policy.SessionAffinity.Enabled && sessionKey != "" {
@@ -408,7 +439,6 @@ func (d Deps) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if meta.Params != nil && meta.Params.MaxCompletionTokens != nil && *meta.Params.MaxCompletionTokens > 0 {
 		estOut = *meta.Params.MaxCompletionTokens
 	}
-	requestID := requestIDFromContext(r.Context())
 	r = r.WithContext(withUpstreamTraceMetadata(r.Context(), requestID.String(), decision.Protocol))
 	if !d.reserveBudgets(w, r, keyCtx, requestID, estimateChainBudgetCostByCurrency(decision.Chain, reqCtx.EstimatedInputTokens, estOut)) {
 		return
@@ -424,10 +454,10 @@ func (d Deps) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if meta.Stream {
-		d.handleStreamChain(r, w, requestID, &keyCtx, svc, decision, meta.Model, input, meta.Params, start, nil)
+		d.handleStreamChain(r, w, requestID, &keyCtx, svc, decision, meta.Model, input, meta.Params, start, nil, cacheState)
 		return
 	}
-	d.handleNonStreamChain(r, w, requestID, &keyCtx, svc, decision, meta.Model, input, meta.Params, start, nil)
+	d.handleNonStreamChain(r, w, requestID, &keyCtx, svc, decision, meta.Model, input, meta.Params, start, nil, cacheState)
 }
 
 // recordPending 保留原有签名供 embeddings 等路径复用。
@@ -660,7 +690,8 @@ func (d Deps) executeNonStreamChain(ctx context.Context, svc resolvedService, ch
 
 func (d Deps) handleNonStreamChain(r *http.Request, w http.ResponseWriter, requestID uuid.UUID, keyCtx *apiKeyContext,
 	svc resolvedService, decision RouteDecision, requestedModel string, input []schemas.ChatMessage,
-	params *schemas.ChatParameters, start time.Time, observer *completionObserver) {
+	params *schemas.ChatParameters, start time.Time, observer *completionObserver,
+	cacheState *responseCacheState) {
 	served, resp, attempts, bifrostErr := d.executeNonStreamChain(r.Context(), svc, decision.Chain, input, params)
 	if bifrostErr != nil {
 		d.recordChainFailureWithProtocol(r.Context(), keyCtx, requestID, decision.Chain, attempts, bifrostErr, start, nil, usageSnapshot{}, stringOrDefault(decision.Protocol, ClientProtocolOpenAIChat))
@@ -690,7 +721,18 @@ func (d Deps) handleNonStreamChain(r *http.Request, w http.ResponseWriter, reque
 	if usage.hasTokens() {
 		cost = served.costForUsage(snap)
 	}
+	if cacheState != nil {
+		unified := resp.ToBifrostResponsesResponse()
+		if unified != nil {
+			if raw, err := json.Marshal(unified); err == nil {
+				cacheState.prepareWrite(r, responseCacheEntry{Kind: "responses", Response: raw, Candidate: responseCacheCandidateFrom(served), Usage: snap})
+			}
+		}
+	}
 
+	if cacheState != nil && !cacheState.bypass {
+		setResponseCacheHeader(w, "MISS")
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	if err := json.NewEncoder(w).Encode(chatCompletionResponseFrom(servedModel, requestedModel, resp, usage)); err != nil {

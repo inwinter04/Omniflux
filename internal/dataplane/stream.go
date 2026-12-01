@@ -82,7 +82,8 @@ func awaitFirstStreamChunk(ctx context.Context, stream chan *schemas.BifrostStre
 // 一旦发出首条有效内容即提交 SSE 响应，此后禁止透明 fallback 避免回答拼接。
 func (d Deps) handleStreamChain(r *http.Request, w http.ResponseWriter, requestID uuid.UUID, keyCtx *apiKeyContext,
 	svc resolvedService, decision RouteDecision, requestedModel string, input []schemas.ChatMessage,
-	params *schemas.ChatParameters, start time.Time, observer *completionObserver) {
+	params *schemas.ChatParameters, start time.Time, observer *completionObserver,
+	cacheState *responseCacheState) {
 	r = r.WithContext(validateAttemptMetadata(r.Context(), ClientProtocolOpenAIChat))
 	rp := svc.Policy.RetryPolicy
 	cb := svc.Policy.CircuitBreaker
@@ -410,6 +411,9 @@ candidateLoop:
 			apiErrorOptions{Reason: "streaming_unsupported"})
 		return
 	}
+	if cacheState != nil && !cacheState.bypass {
+		setResponseCacheHeader(w, "MISS")
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -452,7 +456,13 @@ candidateLoop:
 	}
 
 	var content strings.Builder
+	if cacheState != nil {
+		cacheState.beginChatStream()
+	}
 	emitRespChunk := func(resp *schemas.BifrostChatResponse) bool {
+		if cacheState != nil {
+			cacheState.observeChatStream(resp)
+		}
 		outChunk := chatStreamChunk{
 			ID:      resp.ID,
 			Object:  "chat.completion.chunk",
@@ -632,6 +642,10 @@ candidateLoop:
 	}
 	flusher.Flush()
 	winnerAttempt.finish(record, snapshot)
+	if cacheState != nil {
+		cacheState.finalizeChatStreamUsage(snapshot)
+		cacheState.prepareWrite(r, responseCacheEntry{Kind: "responses", Response: cacheState.marshaledChatStream(), Candidate: responseCacheCandidateFrom(winningCand), Usage: snapshot})
+	}
 
 	total := int(time.Since(start).Milliseconds())
 	store := usageStore{pool: d.Pool, fxRates: d.fxRatesSnapshot()}

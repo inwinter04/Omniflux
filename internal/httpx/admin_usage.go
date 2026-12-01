@@ -25,6 +25,7 @@ type usageCurrencyTotal struct {
 
 type usageSummaryResponse struct {
 	Costs                    []usageCurrencyTotal `json:"costs"`
+	CacheHits                int64                `json:"cache_hits"`
 	TotalRequests            int64                `json:"total_requests"`
 	SuccessRequests          int64                `json:"success_requests"`
 	FailedRequests           int64                `json:"failed_requests"`
@@ -102,6 +103,7 @@ type usageRecordResponse struct {
 	CostCurrency        string  `json:"cost_currency"`
 	Source              string  `json:"source"`
 	Protocol            string  `json:"protocol"`
+	CacheHit            bool    `json:"cache_hit"`
 	ErrorType           *string `json:"error_type"`
 	ErrorMessage        *string `json:"error_message"`
 }
@@ -174,7 +176,9 @@ func buildUsageFilters(r *http.Request, organizationID uuid.UUID) (string, []any
 	}
 	if value := strings.TrimSpace(r.URL.Query().Get("protocol")); value != "" {
 		switch value {
-		case "openai_chat", "openai_responses", "anthropic_messages", "gemini_native":
+		case "openai_chat", "openai_responses", "anthropic_messages", "gemini_native",
+			"openai_rerank", "openai_speech", "openai_transcriptions", "openai_images",
+			"openai_files", "openai_batches":
 			args = append(args, value)
 			where = append(where, fmt.Sprintf("u.protocol = $%d", len(args)))
 		default:
@@ -321,13 +325,14 @@ func (d ServerDeps) UsageSummary(w http.ResponseWriter, r *http.Request) {
 	summary := usageSummaryResponse{}
 	if err := d.Pool.QueryRow(r.Context(), `
 		SELECT count(*) FILTER (WHERE u.state IN ('success','failed','interrupted')),
-		       count(*) FILTER (WHERE u.state = 'success'),
-		       count(*) FILTER (WHERE u.state IN ('failed','interrupted')),
-		       COALESCE(sum(u.input_tokens), 0), COALESCE(sum(u.output_tokens), 0),
-		       COALESCE(sum(u.cache_creation_tokens), 0)
+	       count(*) FILTER (WHERE u.cache_hit),
+	       count(*) FILTER (WHERE u.state = 'success'),
+	       count(*) FILTER (WHERE u.state IN ('failed','interrupted')),
+	       COALESCE(sum(u.input_tokens), 0), COALESCE(sum(u.output_tokens), 0),
+	       COALESCE(sum(u.cache_creation_tokens), 0)
 		FROM reporting_usage_records u
 		WHERE `+whereSQL, args...).Scan(
-		&summary.TotalRequests, &summary.SuccessRequests, &summary.FailedRequests,
+		&summary.TotalRequests, &summary.CacheHits, &summary.SuccessRequests, &summary.FailedRequests,
 		&summary.TotalInputTokens, &summary.TotalOutputTokens,
 		&summary.TotalCacheCreationTokens,
 	); err != nil {
@@ -723,7 +728,9 @@ func (d ServerDeps) UsageRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	if value := strings.TrimSpace(r.URL.Query().Get("protocol")); value != "" {
 		switch value {
-		case "openai_chat", "openai_responses", "anthropic_messages", "gemini_native":
+		case "openai_chat", "openai_responses", "anthropic_messages", "gemini_native",
+			"openai_rerank", "openai_speech", "openai_transcriptions", "openai_images",
+			"openai_files", "openai_batches":
 			args = append(args, value)
 			where = append(where, fmt.Sprintf("u.protocol = $%d", len(args)))
 		default:
@@ -761,7 +768,7 @@ func (d ServerDeps) UsageRecords(w http.ResponseWriter, r *http.Request) {
 		SELECT u.id, u.request_id, u.created_at, p.name, a.name, k.name, m.name, u.route_policy_id,
 		       u.state, u.status_code, u.provider, u.upstream_model,
 		       u.input_tokens, u.output_tokens, u.cached_tokens, u.cache_creation_tokens, u.reasoning_tokens,
-		       u.first_token_ms, u.total_ms, u.cost::text, u.cost_currency, u.source, u.protocol,
+		       u.first_token_ms, u.total_ms, u.cost::text, u.cost_currency, u.source, u.protocol, u.cache_hit,
 		       u.error_type, u.error_message
 		FROM reporting_usage_records u
 		LEFT JOIN projects p ON p.id = u.project_id
@@ -784,7 +791,7 @@ func (d ServerDeps) UsageRecords(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&id, &requestID, &createdAt, &item.ProjectName, &item.ApplicationName, &item.KeyName,
 			&item.ModelService, &routePolicyID, &item.State, &item.StatusCode, &item.Provider, &item.UpstreamModel,
 			&item.InputTokens, &item.OutputTokens, &item.CachedTokens, &item.CacheCreationTokens, &item.ReasoningTokens,
-			&item.FirstTokenMS, &item.TotalMS, &item.Cost, &item.CostCurrency, &item.Source, &item.Protocol,
+			&item.FirstTokenMS, &item.TotalMS, &item.Cost, &item.CostCurrency, &item.Source, &item.Protocol, &item.CacheHit,
 			&item.ErrorType, &item.ErrorMessage); err != nil {
 			adminError(w, http.StatusInternalServerError, "USAGE_RECORDS_FAILED", "failed-to-query-usage-records", nil)
 			return
@@ -818,7 +825,8 @@ func (d ServerDeps) UsageRecordsExport(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(u.provider, ''), COALESCE(u.upstream_model, ''),
 		       u.input_tokens, u.output_tokens, u.cached_tokens, u.cache_creation_tokens, u.reasoning_tokens,
 		       COALESCE(u.first_token_ms::text, ''), COALESCE(u.total_ms::text, ''),
-		       u.cost::text, u.cost_currency, u.source, u.protocol, COALESCE(u.error_type, ''), COALESCE(u.error_message, '')
+		       u.cost::text, u.cost_currency, u.source, u.protocol, u.cache_hit,
+	       COALESCE(u.error_type, ''), COALESCE(u.error_message, '')
 		FROM reporting_usage_records u
 		LEFT JOIN projects p ON p.id = u.project_id
 		LEFT JOIN applications a ON a.id = u.application_id
@@ -841,16 +849,16 @@ func (d ServerDeps) UsageRecordsExport(w http.ResponseWriter, r *http.Request) {
 		"request_id", "created_at", "project", "application", "api_key", "model_service", "route_policy_id",
 		"state", "status_code", "provider", "upstream_model", "input_tokens", "output_tokens",
 		"cached_tokens", "cache_creation_tokens", "reasoning_tokens", "first_token_ms", "total_ms", "cost", "cost_currency",
-		"source", "protocol", "error_type", "error_message",
+		"source", "protocol", "cache_hit", "error_type", "error_message",
 	})
 	for rows.Next() {
 		var requestID uuid.UUID
 		var createdAt time.Time
-		var record [24]string
+		var record [25]string
 		if err := rows.Scan(&requestID, &createdAt, &record[2], &record[3], &record[4], &record[5], &record[6],
 			&record[7], &record[8], &record[9], &record[10], &record[11], &record[12], &record[13],
 			&record[14], &record[15], &record[16], &record[17], &record[18], &record[19], &record[20],
-			&record[21], &record[22], &record[23]); err != nil {
+			&record[21], &record[22], &record[23], &record[24]); err != nil {
 			adminError(w, http.StatusInternalServerError, "USAGE_EXPORT_FAILED", "failed-to-export-usage-records", nil)
 			return
 		}
