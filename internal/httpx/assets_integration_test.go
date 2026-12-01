@@ -38,6 +38,9 @@ func TestIntegrationAssetRegistry(t *testing.T) {
 	if draftDetail["current_version"] != nil || !draftDetail["has_draft"].(bool) {
 		t.Fatalf("draft detail = %#v", draftDetail)
 	}
+	if _, exists := draftDetail["subtype"]; exists {
+		t.Fatalf("prompt detail unexpectedly contains subtype: %#v", draftDetail)
+	}
 	if draftDetail["versions"].([]any)[0].(map[string]any)["current"].(bool) {
 		t.Fatalf("unpublished version marked current: %#v", draftDetail)
 	}

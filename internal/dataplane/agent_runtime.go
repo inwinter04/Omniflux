@@ -51,6 +51,8 @@ type AgentRunContext struct {
 	RunID          uuid.UUID
 	SessionID      uuid.UUID
 	OrganizationID uuid.UUID
+	AssetID        uuid.UUID
+	Actor          AgentActor
 	RequestText    string
 	VersionID      uuid.UUID
 	Version        int
@@ -82,6 +84,8 @@ func (d Deps) StartAgentRun(ctx context.Context, input AgentRunStart) (AgentRunC
 	var result AgentRunContext
 	input.Message = strings.TrimSpace(input.Message)
 	result.OrganizationID = input.OrganizationID
+	result.AssetID = input.AssetID
+	result.Actor = input.Actor
 	result.RequestText = input.Message
 	if input.Message == "" {
 		return result, agentInputError("agent_message_required", "Message is required.")

@@ -119,13 +119,24 @@ export const generatedRoutes: GeneratedRoute[] = [
         }
       },
       {
+        name: 'asset-registry_data',
+        path: '/asset-registry/data',
+        component: 'view.asset-registry_data',
+        meta: {
+          title: 'asset-registry_data',
+          i18nKey: 'route.asset-registry_data',
+          order: 4,
+          icon: 'mdi:database-outline'
+        }
+      },
+      {
         name: 'asset-registry_evaluations',
         path: '/asset-registry/evaluations',
         component: 'view.asset-registry_evaluations',
         meta: {
           title: 'asset-registry_evaluations',
           i18nKey: 'route.asset-registry_evaluations',
-          order: 3,
+          order: 6,
           icon: 'mdi:clipboard-check-outline'
         }
       },
@@ -138,6 +149,17 @@ export const generatedRoutes: GeneratedRoute[] = [
           i18nKey: 'route.asset-registry_prompt-templates',
           order: 1,
           icon: 'mdi:file-document-edit-outline'
+        }
+      },
+      {
+        name: 'asset-registry_tools',
+        path: '/asset-registry/tools',
+        component: 'view.asset-registry_tools',
+        meta: {
+          title: 'asset-registry_tools',
+          i18nKey: 'route.asset-registry_tools',
+          order: 3,
+          icon: 'mdi:tools'
         }
       }
     ]

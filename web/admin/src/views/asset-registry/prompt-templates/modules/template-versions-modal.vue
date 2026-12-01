@@ -6,6 +6,7 @@ import { formatTime } from '@/utils/admin-status';
 import { buildAssetDiff } from '@/utils/asset-diff';
 import { fetchAssetDetail, fetchAssetDiff, fetchPublishAsset, fetchRollbackAsset } from '@/service/api';
 import { $t } from '@/locales';
+import { assetManagePermission } from '../../modules/asset-permissions';
 import { usePermission } from '@/hooks/common/permission';
 import TemplateDiff from './template-diff.vue';
 
@@ -20,7 +21,7 @@ const emit = defineEmits<{
 }>();
 
 const { has } = usePermission();
-const canManage = computed(() => (props.asset?.asset_type === 'agent' ? has('agent:manage') : has('prompt:manage')));
+const canManage = computed(() => has(assetManagePermission(props.asset?.asset_type)));
 
 const loading = ref(false);
 const diffLoading = ref(false);

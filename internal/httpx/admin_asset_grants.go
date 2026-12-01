@@ -131,10 +131,10 @@ func (d ServerDeps) UpsertAssetGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	var grantID uuid.UUID
 	err = pgx.BeginFunc(r.Context(), d.Pool, func(tx pgx.Tx) error {
-		var status string
+		var assetType, status string
 		err := tx.QueryRow(r.Context(), `
-			SELECT status FROM assets WHERE id = $1 AND organization_id = $2 FOR UPDATE
-		`, assetID, principal.OrganizationID).Scan(&status)
+			SELECT asset_type, status FROM assets WHERE id = $1 AND organization_id = $2 FOR UPDATE
+		`, assetID, principal.OrganizationID).Scan(&assetType, &status)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return assetError(http.StatusNotFound, "ASSET_NOT_FOUND", "asset-does-not-exist-or-does")
 		}
@@ -176,8 +176,8 @@ func (d ServerDeps) UpsertAssetGrant(w http.ResponseWriter, r *http.Request) {
 			INSERT INTO audit_events(organization_id, actor_user_id, actor_type, action, resource_type, resource_id, before_state, after_state)
 			VALUES ($1,$2,'user','asset_grant.upserted','asset_grant',$3,$4,$5)
 		`, principal.OrganizationID, principal.UserID, grantID.String(),
-			auditJSON(map[string]any{"asset_id": assetID.String(), "subject_type": body.SubjectType, "subject_id": subjectID.String(), "actions": beforeActions}),
-			auditJSON(map[string]any{"asset_id": assetID.String(), "subject_type": body.SubjectType, "subject_id": subjectID.String(), "actions": body.Actions}))
+			auditJSON(map[string]any{"asset_id": assetID.String(), "asset_type": assetType, "subject_type": body.SubjectType, "subject_id": subjectID.String(), "actions": beforeActions}),
+			auditJSON(map[string]any{"asset_id": assetID.String(), "asset_type": assetType, "subject_type": body.SubjectType, "subject_id": subjectID.String(), "actions": body.Actions}))
 		return err
 	})
 	if err != nil {
@@ -206,16 +206,16 @@ func (d ServerDeps) RevokeAssetGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = pgx.BeginFunc(r.Context(), d.Pool, func(tx pgx.Tx) error {
-		var subjectType string
+		var assetType, subjectType string
 		var subjectID uuid.UUID
 		var actions []string
 		err := tx.QueryRow(r.Context(), `
-			SELECT g.subject_type, g.subject_id, g.actions
+			SELECT a.asset_type, g.subject_type, g.subject_id, g.actions
 			FROM asset_grants g
 			JOIN assets a ON a.id = g.asset_id
 			WHERE g.id = $1 AND g.asset_id = $2 AND g.organization_id = $3
 			FOR UPDATE OF g
-		`, grantID, assetID, principal.OrganizationID).Scan(&subjectType, &subjectID, &actions)
+		`, grantID, assetID, principal.OrganizationID).Scan(&assetType, &subjectType, &subjectID, &actions)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return assetError(http.StatusNotFound, "ASSET_GRANT_NOT_FOUND", "grant-does-not-exist-or-does")
 		}
@@ -229,7 +229,7 @@ func (d ServerDeps) RevokeAssetGrant(w http.ResponseWriter, r *http.Request) {
 			INSERT INTO audit_events(organization_id, actor_user_id, actor_type, action, resource_type, resource_id, before_state)
 			VALUES ($1,$2,'user','asset_grant.revoked','asset_grant',$3,$4)
 		`, principal.OrganizationID, principal.UserID, grantID.String(), auditJSON(map[string]any{
-			"asset_id": assetID.String(), "subject_type": subjectType, "subject_id": subjectID.String(), "actions": actions,
+			"asset_id": assetID.String(), "asset_type": assetType, "subject_type": subjectType, "subject_id": subjectID.String(), "actions": actions,
 		}))
 		return err
 	})

@@ -43,6 +43,11 @@ Omniflux 数据面提供面向应用程序、Agent 与 **AI 编程客户端（Co
 | `GET /v1/agents/{name}` | 读取特定智能体的配置与发布详情 | `read` |
 | `POST /v1/agents/{name}/chat/completions` | 调用 Agent 进行多轮对话交互（会话上下文保持，支持流式） | `invoke` |
 
+### Agent MCP 工具调用
+
+绑定 MCP 服务后，`POST /v1/agents/{name}/chat/completions` 会把可用工具转换成模型工具定义。模型发起工具调用时，网关映射到对应 MCP Server 执行工具，把结果作为 tool 消息回填并继续生成，最多执行 8 轮。单次调用超时使用服务配置；超过 32 KB 的结果会截断并标注。外部工具名使用 `<服务名>__<工具名>`，多个服务重名时自动加短摘要。停用、不可达或没有可用工具的服务会被跳过；所有绑定都不可用时 Agent 按未绑定工具运行。工具步骤、脱敏失败原因和 `agent.tool_called` 审计事件会写入运行记录；管理端运行对象通过 `tool_calls` 回看。达到上限时返回 502，数据面 `code=agent_tool_round_limit`、`reason=agent-tool-round-limit-reached`；管理面对应 `code=AGENT_TOOL_ROUND_LIMIT`。
+
+
 ## 多模态、文件与批量接口
 
 以下接口都沿用 API Key 鉴权、模型服务解析、候选回退、熔断、限流、预算、输入内容检查、OTel、指标与用量留痕。

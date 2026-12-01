@@ -96,6 +96,7 @@ func New(deps ServerDeps) http.Handler {
 		Engine:                deps.Engine,
 		FX:                    deps.FX,
 		APIKeyPepper:          deps.APIKeyPepper,
+		MasterKey:             deps.MasterKey,
 		BudgetFailOpen:        deps.BudgetFailOpen,
 		TrustedProxies:        deps.TrustedProxies,
 		OnTransportError:      onTransportError,
@@ -275,6 +276,12 @@ func New(deps ServerDeps) http.Handler {
 			r.Delete("/model-services/{id}/grants/{grantID}", deps.RevokeModelServiceGrant)
 			r.Delete("/model-services/{id}/response-cache", deps.PurgeModelServiceResponseCache)
 			r.Delete("/model-services/{id}", deps.DeleteModelService)
+			r.Get("/mcp/servers", deps.ListMCPServers)
+			r.Post("/mcp/servers", deps.CreateMCPServer)
+			r.Get("/mcp/servers/{id}", deps.GetMCPServer)
+			r.Patch("/mcp/servers/{id}", deps.UpdateMCPServer)
+			r.Delete("/mcp/servers/{id}", deps.DeleteMCPServer)
+			r.Post("/mcp/servers/{id}/check", deps.CheckMCPServer)
 			r.Get("/api-keys", deps.APIKeys)
 			r.Get("/usage/summary", deps.UsageSummary)
 			r.Get("/usage/trend", deps.UsageTrend)
@@ -291,6 +298,8 @@ func New(deps ServerDeps) http.Handler {
 			r.Post("/assets/{id}/publish", deps.PublishAsset)
 			r.Post("/assets/{id}/rollback", deps.RollbackAsset)
 			r.Patch("/assets/{id}/status", deps.UpdateAssetStatus)
+			r.Put("/assets/{id}/secrets", deps.ReplaceAssetSecrets)
+			r.Post("/assets/{id}/test-connection", deps.TestAssetConnection)
 			r.Get("/assets/{id}/versions/diff", deps.AssetVersionDiff)
 			r.Get("/assets/{id}/versions/{versionID}", deps.AssetVersion)
 			r.Post("/assets/{id}/render", deps.RenderAssetPreview)

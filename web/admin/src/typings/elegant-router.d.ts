@@ -27,8 +27,10 @@ declare module "@elegant-router/types" {
     "access_users": "/access/users";
     "asset-registry": "/asset-registry";
     "asset-registry_agents": "/asset-registry/agents";
+    "asset-registry_data": "/asset-registry/data";
     "asset-registry_evaluations": "/asset-registry/evaluations";
     "asset-registry_prompt-templates": "/asset-registry/prompt-templates";
+    "asset-registry_tools": "/asset-registry/tools";
     "forgot-password": "/forgot-password";
     "home": "/home";
     "iframe-page": "/iframe-page/:url";
@@ -133,8 +135,10 @@ declare module "@elegant-router/types" {
     | "access_permission-groups"
     | "access_users"
     | "asset-registry_agents"
+    | "asset-registry_data"
     | "asset-registry_evaluations"
     | "asset-registry_prompt-templates"
+    | "asset-registry_tools"
     | "home"
     | "model-management_model-services"
     | "model-management_providers"

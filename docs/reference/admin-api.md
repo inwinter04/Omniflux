@@ -88,7 +88,7 @@
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /api/v1/permissions/catalog` | 查询全部 7 个模块 / 26 个权限节点目录及 5 个系统预设（`pending`/`viewer`/`developer`/`project_admin`/`org_admin`） |
+| `GET /api/v1/permissions/catalog` | 查询全部 7 个模块 / 32 个权限节点目录及 5 个系统预设（`pending`/`viewer`/`developer`/`project_admin`/`org_admin`） |
 | `GET /api/v1/permission-groups` | 当前组织自定义权限组列表（平台管理员可按 `organization_id` 过滤） |
 | `POST /api/v1/permission-groups` | 创建组织级自定义权限组（需 `permission_group:manage`，且不可超出操作者自身有效权限） |
 | `PATCH /api/v1/permission-groups/{id}` | 更新自定义权限组名称、说明与权限节点 |
@@ -284,17 +284,19 @@
 
 ## 企业资产
 
-资产类型支持 `prompt_template` 与 `agent`。资产始终按组织隔离;创建和更新生成不可变草稿版本,发布后才对数据面可见。更新与回滚需携带 `expected_version` 防止并发覆盖,回滚会把历史已发布版本复制为新版本,不会修改历史。
+资产类型支持 `prompt_template`、`agent`、`datasource`、`knowledge_base` 与 `plugin`。资产始终按组织隔离;创建和更新生成不可变草稿版本,发布后才进入当前版本。更新与回滚需携带 `expected_version` 防止并发覆盖,回滚会把历史已发布版本复制为新版本,不会修改历史。DataSource、KnowledgeBase 与 Plugin 本期只提供登记、版本、授权和审计治理,不在网关中执行查询、检索或插件调用。资产列表与详情响应包含可空 `subtype`:DataSource 取 `spec.type`,KnowledgeBase 取 `spec.backend`,Plugin 取 `spec.type`;提示词模板与 Agent 省略该字段。`subtype` 只返回稳定标识,本地化文案由管理台映射。
 
 | 接口 | 说明 |
 | --- | --- |
 | `GET /api/v1/assets?type={assetType}` | 资产列表,可按类型筛选 |
-| `POST /api/v1/assets` | 创建 PromptTemplate 或 Agent 与草稿 v1 |
+| `POST /api/v1/assets` | 创建资产与草稿 v1 |
 | `GET /api/v1/assets/{id}` | 资产详情、最新配置与版本链 |
 | `PATCH /api/v1/assets/{id}` | 保存新草稿版本 |
 | `POST /api/v1/assets/{id}/publish` | 发布最新草稿 |
 | `POST /api/v1/assets/{id}/rollback` | 回滚并生成新的已发布版本 |
 | `PATCH /api/v1/assets/{id}/status` | 停用、重新启用或归档资产 |
+| `PUT /api/v1/assets/{id}/secrets` | 按资产替换请求中给出的敏感字段;省略保留,空字符串删除 |
+| `POST /api/v1/assets/{id}/test-connection` | 测试 DataSource 连通性;结果不落库 |
 | `GET /api/v1/assets/{id}/versions/{versionID}` | 查询版本配置快照 |
 | `GET /api/v1/assets/{id}/versions/diff?from=...&to=...` | 获取两个版本的 unified diff |
 | `POST /api/v1/assets/{id}/render` | 使用指定版本渲染管理端预览 |
@@ -318,11 +320,47 @@
 
 `asset_grants.actions` 支持 `read` 与 `invoke`。数据面按 API Key 所属项目解析授权,`read` 控制配置读取,`invoke` 控制渲染或 Agent 调用;管理端写操作由 RBAC 控制。归档不可恢复,所有生命周期和授权变更都会写入审计。
 
+新增类型使用独立 RBAC 节点:`datasource:read/manage`、`knowledge_base:read/manage`、`plugin:read/manage`。保存草稿时按类型校验必填项、枚举、URL、数值范围和 KnowledgeBase 引用的模型服务,失败返回 `ASSET_CONFIG_INVALID`,`reason` 使用 kebab-case 标识并在 `params.field` 指出字段。
+
+DataSource `spec.type` 支持 `postgresql`、`mysql`、`http_api`、`object_storage` 和 `rest_service`;`mode` 默认 `readonly`。数据库连接的 `host`、`port`、`database`、`username`,HTTP/对象存储的 `base_url`、`bucket` 保存在版本内容中;`query_policy.max_rows` 默认 100(1–10000),`timeout_seconds` 默认 5 秒(1–60)。KnowledgeBase `backend` 固定为 `external`,可声明可选 `retrieval_url`、`embedding_model_service_id`、`rerank_model_service_id`、分块、向量存储、来源与治理信息;模型服务必须属于当前组织。Plugin `runtime.type` 支持 `external_http` 与 `mcp_server`,`endpoint` 必须是 HTTP/HTTPS,`capabilities` 只接受 `network:host`、`secret:name:read/write`、`model:invoke` 和 `database:name:readonly` 形式。
+
+敏感字段不进入不可变版本。DataSource 允许 `password/token`,KnowledgeBase 与 Plugin 允许 `api_key/token`;密钥按资产保存当前值,回滚只恢复非敏感 `spec`,详情只返回排序后的 `secret_fields`。连通性测试读取最新草稿和当前密钥:PostgreSQL 执行 `SELECT 1`,HTTP/REST/对象存储对 `base_url` 发起一次 GET 且状态码小于 500 视为可达,MySQL 返回 `supported:false`;测试只把 `token` 用作 Bearer,其余凭据本期仅保存不解释。带凭据请求禁止跨主机重定向,结果与审计不包含密钥。
+
 Agent 配置包含 `prompt_template_id`、`prompt_version_id`、`model_service_id`、可选生成参数与 `max_history_messages`。每个会话固定创建时的 Agent 版本和初始变量,后续消息复用这些设置;管理端会话按创建用户隔离。运行记录保存请求/响应、Token、成本、延迟和错误,审计元数据不保存消息或变量内容。
 
 模型调试使用现有模型服务路由、fallback、超时和价格配置。单次流式运行返回 `started/delta/result/error` SSE 事件;对比一次最多 4 个模型。运行记录保存版本、Token、成本、延迟、Provider、结构校验和错误。`output_schema` 为标准 JSON Schema,禁止外部引用;模型输出会再次在服务端校验。
 
 批量评估支持 `exact`、`contains`、`regex` 三种确定性规则和 `judge` AI 评审;评估请求可传 `judge_model_service_id`,响应包含得分、评审理由、错误、汇总评分、分服务评分和评审调用成本。写回接口按 `provider + upstream_model` 定位候选,`score / 5` 写回 `quality_score`,逐候选写审计,并在响应返回 `updated_candidates` 与 `unresolved_runs`。一次最多 50 个用例、4 个模型,执行并发受限;测试结果可用于比较匹配率、成本和延迟,不代表开放语义下的人工或模型主观评分。
+
+### MCP 服务
+
+MCP Server 是组织级远程服务资源，只支持 `streamable_http` 与 `sse`，不接受 `stdio`。读取需要 `agent:read`，写入和连通性检查需要 `agent:manage`。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET /api/v1/mcp/servers` | | 查询 MCP 服务 |
+| `POST /api/v1/mcp/servers` | | 创建 MCP 服务 |
+| `GET /api/v1/mcp/servers/{id}` | | 查询详情 |
+| `PATCH /api/v1/mcp/servers/{id}` | | 更新配置；`auth` 省略保留凭据，对应字段传空清除；`allowed_tools` / `blocked_tools` 省略或 null 保留原值，传 `[]` 清空 |
+| `DELETE /api/v1/mcp/servers/{id}` | | 删除 MCP 服务 |
+| `POST /api/v1/mcp/servers/{id}/check` | | 执行 initialize 与 tools/list，更新最近检查结果 |
+
+服务字段包含 `id`、组织内唯一的 `name`、`description`、`transport`、`url`、`auth`、`allowed_tools`、`blocked_tools`、`timeout_seconds`（1–120，默认 30）、`enabled` 和最近检查结果。`auth.type` 支持 `none|bearer|headers`；API 只返回 `has_credentials` 与 `credential_names`，不回显 token 或 header 值。`blocked_tools` 不会出现在检查结果中，运行时也不会执行。
+
+生命周期和检查动作分别写入 `mcp_server.created`、`mcp_server.updated`、`mcp_server.deleted`、`mcp_server.checked` 审计事件。
+
+Agent 配置新增可选字段：
+
+```json
+{
+  "mcp_tools": [
+    {"server_id": "uuid", "tools": ["*"]}
+  ]
+}
+```
+
+`tools` 传 `["*"]` 表示该服务的全部有效工具，也可列出真实工具名。保存草稿时校验服务属于当前组织；未启用服务允许保存，运行时跳过。调试 SSE 新增 `tool_call` 与 `tool_result` 事件，现有 `started/delta/result/error` 保持不变。`POST .../agent/chat` 和 `GET .../agent/runs` 的运行对象包含 `tool_calls`，字段为 `agent_tool_calls` 表对应记录；达到 8 轮上限时返回 `AGENT_TOOL_ROUND_LIMIT` / `agent-tool-round-limit-reached`。
+
 
 ## 用量与审计
 

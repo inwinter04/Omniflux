@@ -1,7 +1,7 @@
 import type { RouteKey } from '@elegant-router/types';
 
 /** Route-to-permission mapping for static RBAC filtering and route guards. */
-export const ROUTE_PERMISSION_MAP: Partial<Record<RouteKey, string>> = {
+export const ROUTE_PERMISSION_MAP: Partial<Record<RouteKey, string | string[]>> = {
   home: 'dashboard:read',
   organization_organizations: 'org:read',
   organization_departments: 'org:read',
@@ -16,6 +16,8 @@ export const ROUTE_PERMISSION_MAP: Partial<Record<RouteKey, string>> = {
   'asset-registry_prompt-templates': 'prompt:read',
   'asset-registry_evaluations': 'evaluation:read',
   'asset-registry_agents': 'agent:read',
+  'asset-registry_tools': ['agent:read', 'plugin:read'],
+  'asset-registry_data': ['datasource:read', 'knowledge_base:read'],
   observability_budgets: 'budget:read',
   observability_usage: 'usage:read',
   observability_audit: 'audit:read'
@@ -54,8 +56,9 @@ export function canAccessRoute(routeName: string, routeRoles: string[], userInfo
     return false;
   }
   const requiredPerm = ROUTE_PERMISSION_MAP[routeName as RouteKey];
-  if (requiredPerm) {
-    return hasUserPermission(userInfo, requiredPerm);
+  if (!requiredPerm) {
+    return true;
   }
-  return true;
+  const requiredPerms = Array.isArray(requiredPerm) ? requiredPerm : [requiredPerm];
+  return requiredPerms.some(permission => hasUserPermission(userInfo, permission));
 }

@@ -40,7 +40,9 @@ Omniflux 是一个面向企业的 AI 服务控制平面,用于把分散在多个
 - **审计与决策留痕**:管理操作、登录事件与 PolicyDecision 可追溯。
 - **可观测性**:提供 liveness/readiness 探针、结构化日志、Prometheus 业务指标和 OpenTelemetry Trace。
 - **企业资产治理**:PromptTemplate 支持不可变版本、发布、回滚、组织/部门/项目授权、Markdown 编辑、真实模型调试、多模型对比、测试集评估、AI 评审（LLM-as-judge）与调用审计。
+- **扩展资产治理**:DataSource、KnowledgeBase 与 Plugin 支持不可变版本、发布、回滚、授权、加密密钥、连通性测试与调用审计;本期聚焦登记治理,不含运行时执行。
 - **Agent 对话运行时**:Agent 固定提示词版本与模型配置,支持多轮会话、流式调试、会话历史、API Key 调用、版本固定、运行记录及 Token/成本/延迟归因。
+- **MCP 工具接入**:登记远程 MCP Server、加密保存凭据、检查连通性与工具清单,并在 Agent 对话中完成模型工具调用、结果回填与审计。
 - **现代管理台**:基于 Vue 3、TypeScript、Naive UI 和 SoybeanAdmin 的服务端会话管理后台。
 
 ## 架构

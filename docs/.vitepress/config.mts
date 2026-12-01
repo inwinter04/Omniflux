@@ -17,6 +17,7 @@ function sidebar(prefix: string, t: Record<string, string>): DefaultTheme.Sideba
       items: [
         { text: t.orgModel, link: `${prefix}/concepts/organization-model` },
         { text: t.modelServices, link: `${prefix}/concepts/model-services` },
+        { text: t.assetExtension, link: `${prefix}/concepts/asset-extension` },
         { text: t.routing, link: `${prefix}/concepts/routing` },
         { text: t.metering, link: `${prefix}/concepts/metering-budget` }
       ]
@@ -75,6 +76,7 @@ const zh = {
   concepts: '核心概念',
   orgModel: '多租户与组织模型',
   modelServices: '模型服务与 Provider',
+  assetExtension: '数据源、知识库与插件资产',
   routing: '动态路由与决策留痕',
   metering: '计量计费、预算与限流',
   guides: '实践指南',
@@ -103,6 +105,7 @@ const en = {
   concepts: 'Core Concepts',
   orgModel: 'Multi-Tenancy & Org Model',
   modelServices: 'Model Services & Providers',
+  assetExtension: 'DataSource, KnowledgeBase & Plugin Assets',
   routing: 'Dynamic Routing & Auditing',
   metering: 'Metering, Budgets & Rate Limits',
   guides: 'Guides',

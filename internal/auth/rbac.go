@@ -5,31 +5,37 @@ import "errors"
 var ErrPermissionDenied = errors.New("permission denied")
 
 const (
-	PermDashboardRead        = "dashboard:read"
-	PermOrgRead              = "org:read"
-	PermOrgManage            = "org:manage"
-	PermProviderRead         = "provider:read"
-	PermProviderManage       = "provider:manage"
-	PermRoutePolicyRead      = "route_policy:read"
-	PermRoutePolicyManage    = "route_policy:manage"
-	PermModelServiceRead     = "model_service:read"
-	PermModelServiceManage   = "model_service:manage"
-	PermAPIKeyRead           = "api_key:read"
-	PermAPIKeyManage         = "api_key:manage"
-	PermPromptRead           = "prompt:read"
-	PermPromptManage         = "prompt:manage"
-	PermEvaluationRead       = "evaluation:read"
-	PermEvaluationManage     = "evaluation:manage"
-	PermAgentRead            = "agent:read"
-	PermAgentManage          = "agent:manage"
-	PermBudgetRead           = "budget:read"
-	PermBudgetManage         = "budget:manage"
-	PermUsageRead            = "usage:read"
-	PermUsageExport          = "usage:export"
-	PermAuditRead            = "audit:read"
-	PermUserRead             = "user:read"
-	PermUserManage           = "user:manage"
-	PermPermissionGroupRead  = "permission_group:read"
+	PermDashboardRead         = "dashboard:read"
+	PermOrgRead               = "org:read"
+	PermOrgManage             = "org:manage"
+	PermProviderRead          = "provider:read"
+	PermProviderManage        = "provider:manage"
+	PermRoutePolicyRead       = "route_policy:read"
+	PermRoutePolicyManage     = "route_policy:manage"
+	PermModelServiceRead      = "model_service:read"
+	PermModelServiceManage    = "model_service:manage"
+	PermAPIKeyRead            = "api_key:read"
+	PermAPIKeyManage          = "api_key:manage"
+	PermPromptRead            = "prompt:read"
+	PermPromptManage          = "prompt:manage"
+	PermEvaluationRead        = "evaluation:read"
+	PermEvaluationManage      = "evaluation:manage"
+	PermAgentRead             = "agent:read"
+	PermAgentManage           = "agent:manage"
+	PermDataSourceRead        = "datasource:read"
+	PermDataSourceManage      = "datasource:manage"
+	PermKnowledgeBaseRead     = "knowledge_base:read"
+	PermKnowledgeBaseManage   = "knowledge_base:manage"
+	PermPluginRead            = "plugin:read"
+	PermPluginManage          = "plugin:manage"
+	PermBudgetRead            = "budget:read"
+	PermBudgetManage          = "budget:manage"
+	PermUsageRead             = "usage:read"
+	PermUsageExport           = "usage:export"
+	PermAuditRead             = "audit:read"
+	PermUserRead              = "user:read"
+	PermUserManage            = "user:manage"
+	PermPermissionGroupRead   = "permission_group:read"
 	PermPermissionGroupManage = "permission_group:manage"
 )
 
@@ -56,6 +62,9 @@ var permissionModules = []PermissionModule{
 		PermPromptRead, PermPromptManage,
 		PermEvaluationRead, PermEvaluationManage,
 		PermAgentRead, PermAgentManage,
+		PermDataSourceRead, PermDataSourceManage,
+		PermKnowledgeBaseRead, PermKnowledgeBaseManage,
+		PermPluginRead, PermPluginManage,
 	}},
 	{Key: "observability", Permissions: []string{
 		PermBudgetRead, PermBudgetManage,
@@ -69,7 +78,7 @@ var permissionModules = []PermissionModule{
 }
 
 var allPermissionCodes = func() []string {
-	codes := make([]string, 0, 26)
+	codes := make([]string, 0, 32)
 	for _, mod := range permissionModules {
 		codes = append(codes, mod.Permissions...)
 	}
@@ -94,6 +103,7 @@ var presetPermissionsMap = map[string][]string{
 		PermProviderRead, PermRoutePolicyRead, PermModelServiceRead,
 		PermAPIKeyRead,
 		PermPromptRead, PermEvaluationRead, PermAgentRead,
+		PermDataSourceRead, PermKnowledgeBaseRead, PermPluginRead,
 		PermBudgetRead, PermUsageRead,
 	},
 	"developer": {
@@ -104,6 +114,9 @@ var presetPermissionsMap = map[string][]string{
 		PermPromptRead, PermPromptManage,
 		PermEvaluationRead, PermEvaluationManage,
 		PermAgentRead, PermAgentManage,
+		PermDataSourceRead, PermDataSourceManage,
+		PermKnowledgeBaseRead, PermKnowledgeBaseManage,
+		PermPluginRead, PermPluginManage,
 		PermUsageRead,
 	},
 	"project_admin": {
@@ -116,6 +129,9 @@ var presetPermissionsMap = map[string][]string{
 		PermPromptRead, PermPromptManage,
 		PermEvaluationRead, PermEvaluationManage,
 		PermAgentRead, PermAgentManage,
+		PermDataSourceRead, PermDataSourceManage,
+		PermKnowledgeBaseRead, PermKnowledgeBaseManage,
+		PermPluginRead, PermPluginManage,
 		PermBudgetRead, PermBudgetManage,
 		PermUsageRead, PermUsageExport,
 	},

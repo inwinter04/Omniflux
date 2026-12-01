@@ -893,6 +893,87 @@ declare namespace Api {
 
     type AssetStatus = 'draft' | 'published' | 'disabled' | 'archived';
 
+    type AssetType = 'prompt_template' | 'agent' | 'datasource' | 'knowledge_base' | 'plugin';
+
+    interface AssetGovernance {
+      data_classification: string;
+      region: string;
+      retention_days: number;
+    }
+
+    interface DataSourceSpec {
+      type: 'postgresql' | 'mysql' | 'http_api' | 'object_storage' | 'rest_service';
+      description: string;
+      mode: 'readonly' | 'readwrite';
+      connection: {
+        host?: string;
+        port?: number;
+        database?: string;
+        username?: string;
+        base_url?: string;
+        bucket?: string;
+      };
+      exposed_tables?: string[];
+      query_policy: {
+        allow_select_only: boolean;
+        max_rows: number;
+        timeout_seconds: number;
+      };
+      governance: AssetGovernance;
+    }
+
+    interface KnowledgeBaseSpec {
+      description: string;
+      backend: 'external';
+      retrieval_url?: string;
+      embedding_model_service_id?: string;
+      rerank_model_service_id?: string;
+      chunking: {
+        strategy: string;
+        max_tokens: number;
+        overlap_tokens: number;
+      };
+      vector_store: {
+        type: string;
+        collection: string;
+      };
+      sources: {
+        type: string;
+        ref: string;
+      }[];
+      governance: AssetGovernance;
+    }
+
+    interface PluginSpec {
+      type: 'tool' | 'model' | 'datasource' | 'knowledge' | 'guardrail' | 'route' | 'observability' | 'console_widget' | 'theme';
+      description: string;
+      runtime: {
+        type: 'external_http' | 'mcp_server';
+        endpoint: string;
+        timeout_seconds: number;
+      };
+      capabilities: string[];
+      permissions: {
+        allow_projects: string[];
+        deny_actions: string[];
+      };
+      security: {
+        signed_by?: string;
+        scan_required: boolean;
+        license?: string;
+      };
+      metering: {
+        billable: boolean;
+        metric?: string;
+        cost_center?: string;
+      };
+      audit: {
+        log_invocations: boolean;
+        log_parameters: boolean;
+        log_results: boolean;
+      };
+    }
+
     interface PromptVariable {
       name: string;
       type: 'string' | 'number' | 'integer' | 'boolean';
@@ -916,11 +997,82 @@ declare namespace Api {
       top_p?: number;
       max_tokens?: number;
       max_history_messages: number;
+      mcp_tools?: AgentMCPToolBinding[];
+    }
+
+    interface AgentMCPToolBinding {
+      server_id: string;
+      tools: ('*' | string)[];
+    }
+
+    type MCPTransport = 'streamable_http' | 'sse';
+    type MCPAuthType = 'none' | 'bearer' | 'headers';
+
+    interface MCPServer {
+      id: string;
+      name: string;
+      description: string;
+      transport: MCPTransport;
+      url: string;
+      auth_type: MCPAuthType;
+      has_credentials: boolean;
+      credential_names: string[];
+      allowed_tools: string[];
+      blocked_tools: string[];
+      timeout_seconds: number;
+      enabled: boolean;
+      last_check_status: 'success' | 'failed' | null;
+      last_check_at: string | null;
+      last_check_error: string | null;
+      created_at: string;
+      updated_at: string;
+    }
+
+    interface MCPServerTool {
+      name: string;
+      description?: string;
+      input_schema?: Record<string, unknown>;
+    }
+
+    interface MCPServerAuthParams {
+      type: MCPAuthType;
+      token?: string;
+      headers?: Record<string, string>;
+    }
+
+    interface CreateMCPServerParams {
+      name: string;
+      description: string;
+      transport: MCPTransport;
+      url: string;
+      auth: MCPServerAuthParams;
+      allowed_tools: string[];
+      blocked_tools: string[];
+      timeout_seconds?: number;
+      enabled: boolean;
+    }
+
+    interface UpdateMCPServerParams {
+      name?: string;
+      description?: string;
+      transport?: MCPTransport;
+      url?: string;
+      auth?: MCPServerAuthParams;
+      allowed_tools?: string[];
+      blocked_tools?: string[];
+      timeout_seconds?: number;
+      enabled?: boolean;
+    }
+
+    interface CheckMCPServerResult {
+      server: MCPServer;
+      tools: MCPServerTool[];
     }
 
     interface Asset {
       id: string;
-      asset_type: 'prompt_template' | 'agent';
+      asset_type: AssetType;
+      subtype?: string;
       name: string;
       description: string;
       owner_email: string;
@@ -931,6 +1083,7 @@ declare namespace Api {
       has_draft: boolean;
       created_at: string;
       updated_at: string;
+      secret_fields?: string[];
     }
 
     interface AssetVersion<S = PromptSpec> {
@@ -951,7 +1104,7 @@ declare namespace Api {
     }
 
     interface CreateAssetParams<S = PromptSpec> {
-      asset_type?: 'prompt_template' | 'agent';
+      asset_type?: AssetType;
       name: string;
       description: string;
       spec: S;
@@ -964,7 +1117,7 @@ declare namespace Api {
     interface AssetDiff {
       from_version: number;
       to_version: number;
-      asset_type: 'prompt_template' | 'agent';
+      asset_type: AssetType;
       from_spec: Record<string, unknown>;
       to_spec: Record<string, unknown>;
     }
@@ -984,6 +1137,21 @@ declare namespace Api {
       subject_type: 'organization' | 'department' | 'project';
       subject_id: string;
       actions: ('read' | 'invoke')[];
+    }
+
+    interface UpdateAssetSecretsParams {
+      secrets: Record<string, string>;
+    }
+
+    interface AssetSecretFields {
+      secret_fields: string[];
+    }
+
+    interface AssetConnectionTestResult {
+      supported: boolean;
+      reachable?: boolean;
+      status_code?: number;
+      detail?: string;
     }
 
     interface PromptRenderResult {
@@ -1057,6 +1225,32 @@ declare namespace Api {
       created_at: string;
     }
 
+    interface AgentToolCall {
+      id: string;
+      run_id: string;
+      session_id: string;
+      server_id: string | null;
+      server_name: string;
+      tool: string;
+      external_tool_name: string;
+      arguments: Record<string, unknown>;
+      success: boolean;
+      result: string;
+      error_message: string | null;
+      duration_ms: number;
+      created_at: string;
+    }
+
+    interface AgentToolEvent {
+      server: string;
+      tool: string;
+      arguments?: string;
+      success?: boolean;
+      result?: string;
+      error?: string;
+      duration_ms?: number;
+    }
+
     interface AgentRun {
       id: string;
       session_id: string;
@@ -1078,6 +1272,7 @@ declare namespace Api {
       cost_currency: string;
       first_token_ms: number | null;
       total_ms: number;
+      tool_calls?: AgentToolCall[];
       created_at: string;
     }
 

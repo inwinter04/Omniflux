@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
-import { fetchAssetDetail, fetchAssets, fetchCreateAsset, fetchModelServices, fetchUpdateAsset } from '@/service/api';
+import { NAlert, NDivider, NForm, NFormItem, NFormItemGi, NGrid, NInput, NInputNumber, NModal, NSelect, NSpin, NText } from 'naive-ui';
+import {
+  fetchAssetDetail,
+  fetchAssets,
+  fetchCreateAsset,
+  fetchMCPServers,
+  fetchModelServices,
+  fetchUpdateAsset
+} from '@/service/api';
 import { $t } from '@/locales';
 import { usePermission } from '@/hooks/common/permission';
 
@@ -22,6 +30,9 @@ let editGeneration = 0;
 let promptGeneration = 0;
 const prompts = ref<Api.Management.Asset[]>([]);
 const models = ref<Api.Management.ModelService[]>([]);
+const mcpServers = ref<Api.Management.MCPServer[]>([]);
+const mcpServerIDs = ref<string[]>([]);
+const mcpToolSelection = ref<Record<string, string[]>>({});
 const promptDetail = ref<Api.Management.AssetDetail | null>(null);
 const latestVersion = ref(0);
 const form = reactive({
@@ -57,6 +68,34 @@ const historyOptions = computed(() =>
     value
   }))
 );
+const mcpServerOptions = computed(() =>
+  mcpServers.value.map(item => ({ label: item.name, value: item.id }))
+);
+
+function bindingToolOptions(serverID: string) {
+  const selected = mcpToolSelection.value[serverID] ?? [];
+  const names = Array.from(new Set(selected.filter(item => item !== '*')));
+  return [
+    { label: $t('business.mcpTools.allTools'), value: '*' },
+    ...names.map(item => ({ label: item, value: item }))
+  ];
+}
+
+function handleMcpServersChanged(serverIDs: string[]) {
+  const nextSelection: Record<string, string[]> = {};
+  for (const serverID of serverIDs) {
+    nextSelection[serverID] = mcpToolSelection.value[serverID] ?? ['*'];
+  }
+  mcpToolSelection.value = nextSelection;
+}
+
+function handleMcpToolsChanged(serverID: string, values: string[]) {
+  const previous = mcpToolSelection.value[serverID] ?? [];
+  if (values.includes('*') && values.length > 1) {
+    values = previous.length === 1 && previous[0] === '*' ? values.filter(item => item !== '*') : ['*'];
+  }
+  mcpToolSelection.value[serverID] = values;
+}
 
 watch(
   [() => props.show, () => props.assetId],
@@ -79,14 +118,18 @@ async function initialize() {
     name: '', description: '', prompt_template_id: null, prompt_version_id: null, model_service_id: null,
     temperature: 0.7, top_p: 1, max_tokens: 2048, max_history_messages: 20
   });
+  mcpServerIDs.value = [];
+  mcpToolSelection.value = {};
   try {
-    const [promptRes, modelRes] = await Promise.all([
+    const [promptRes, modelRes, mcpRes] = await Promise.all([
       has('prompt:read') ? fetchAssets('prompt_template') : Promise.resolve({ data: null, error: null }),
-      has('model_service:read') ? fetchModelServices() : Promise.resolve({ data: null, error: null })
+      has('model_service:read') ? fetchModelServices() : Promise.resolve({ data: null, error: null }),
+      fetchMCPServers()
     ]);
     if (generation !== editGeneration) return;
     if (!promptRes.error && promptRes.data) prompts.value = promptRes.data;
     if (!modelRes.error && modelRes.data) models.value = modelRes.data;
+    if (!mcpRes.error && mcpRes.data) mcpServers.value = mcpRes.data;
     if (assetId) {
       const { data, error } = await fetchAssetDetail<Api.Management.AgentSpec>(assetId);
       if (generation !== editGeneration || error || !data) return;
@@ -102,6 +145,9 @@ async function initialize() {
         max_tokens: data.spec.max_tokens || 2048,
         max_history_messages: data.spec.max_history_messages
       });
+      const bindings = data.spec.mcp_tools ?? [];
+      mcpServerIDs.value = bindings.map(item => item.server_id);
+      mcpToolSelection.value = Object.fromEntries(bindings.map(item => [item.server_id, item.tools]));
       await loadPromptVersions(data.spec.prompt_template_id, false);
     } else {
       latestVersion.value = 0;
@@ -160,6 +206,12 @@ async function save() {
     };
     if (form.temperature !== null) spec.temperature = form.temperature;
     if (form.top_p !== null) spec.top_p = form.top_p;
+    if (mcpServerIDs.value.length > 0) {
+      spec.mcp_tools = mcpServerIDs.value.map(serverID => ({
+        server_id: serverID,
+        tools: mcpToolSelection.value[serverID] ?? ['*']
+      }));
+    }
     const params = {
       asset_type: 'agent' as const,
       name: form.name.trim(),
@@ -229,6 +281,36 @@ async function save() {
             />
           </NFormItemGi>
         </NGrid>
+        <NDivider>{{ $t('business.mcpTools.title') }}</NDivider>
+        <NFormItem :label="$t('business.mcpTools.servers')">
+          <NSelect
+            v-model:value="mcpServerIDs"
+            multiple
+            filterable
+            clearable
+            :options="mcpServerOptions"
+            :placeholder="$t('business.mcpTools.selectServers')"
+            @update:value="handleMcpServersChanged"
+          />
+        </NFormItem>
+        <NFormItem
+          v-for="serverID in mcpServerIDs"
+          :key="serverID"
+          :label="$t('business.mcpTools.toolsFor', { name: mcpServers.find(item => item.id === serverID)?.name ?? '' })"
+        >
+          <div class="w-full">
+            <NSelect
+              :value="mcpToolSelection[serverID] ?? []"
+              multiple
+              filterable
+              tag
+              :options="bindingToolOptions(serverID)"
+              :placeholder="$t('business.mcpTools.selectTools')"
+              @update:value="values => handleMcpToolsChanged(serverID, values)"
+            />
+            <NText depth="3" class="mt-4px block text-12px">{{ $t('business.mcpTools.toolsHint') }}</NText>
+          </div>
+        </NFormItem>
         <NAlert type="info" :bordered="false" class="mb-16px">{{ $t('business.the-agent-always-uses-the') }}</NAlert>
         <NCollapse>
           <NCollapseItem :title="$t('business.generation-and-context-settings')" name="advanced">

@@ -21,7 +21,7 @@ Omniflux 采用 **组织 → 部门 → 项目 → 应用 → API Key** 的树�
 
 ## 角色权限划分 (RBAC)
 
-Omniflux 提供五个可分配的系统预设角色：`pending`、`viewer`、`developer`、`project_admin` 和 `org_admin`。`pending` 零权限；`viewer` 只读；`developer` 可在授权范围内管理 API Key、提示词、评估与 Agent；`project_admin` 覆盖项目治理所需的 Provider、路由、模型服务、资产、Key 和预算权限；`org_admin` 拥有当前组织的全部 26 个权限节点。
+Omniflux 提供五个可分配的系统预设角色：`pending`、`viewer`、`developer`、`project_admin` 和 `org_admin`。`pending` 零权限；`viewer` 只读；`developer` 可在授权范围内管理 API Key、提示词、评估与 Agent；`project_admin` 覆盖项目治理所需的 Provider、路由、模型服务、资产、Key 和预算权限；`org_admin` 拥有当前组织的全部 32 个权限节点。
 
 `org_owner` 与 `platform_admin` 是受保护角色，分别拥有组织和平台最高权限，不由普通成员分配接口设置。
 

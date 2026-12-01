@@ -223,6 +223,11 @@ func (d Deps) ChatAgent(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusInternalServerError, "internal_error", "Failed to record routing decision.")
 		return
 	}
+	if len(run.Spec.MCPTools) > 0 {
+		d.handleAgentTools(w, r, &keyCtx, run.RunID, svc, decision, name, run, params, time.Now(), body.Stream)
+		d.auditAgentChat(r, keyCtx, agentID, run, "success")
+		return
+	}
 	start := time.Now()
 	runStatus := "failed"
 	observer := &completionObserver{onComplete: func(status string, result DebugResult, runErr error) {
@@ -269,6 +274,13 @@ func (d Deps) loadAgent(r *http.Request, keyCtx apiKeyContext, name, action stri
 func writeAgentAPIError(w http.ResponseWriter, err error) {
 	var inputErr *AgentInputError
 	if errors.As(err, &inputErr) {
+		if inputErr.Code == "agent_tool_limit_reached" {
+			apiError(w, http.StatusBadGateway, "agent_tool_round_limit", inputErr.Message, apiErrorOptions{
+				Reason: "agent-tool-round-limit-reached",
+				Detail: "The agent can execute at most 8 rounds of MCP tool calls.",
+			})
+			return
+		}
 		status := http.StatusBadRequest
 		if inputErr.Code == "agent_session_not_found" || inputErr.Code == "agent_version_not_found" {
 			status = http.StatusNotFound

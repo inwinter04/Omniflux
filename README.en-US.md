@@ -40,7 +40,9 @@ Starting from v0.1.0, Omniflux is in a stabilization phase; breaking changes to 
 - **Auditable decisions** — retain administrative actions, sign-in events, and policy decisions.
 - **Operational visibility** — liveness/readiness probes, structured logs, Prometheus metrics, and OpenTelemetry traces.
 - **Enterprise asset governance** — immutable PromptTemplate versions, publishing, rollback, organization/department/project grants, Markdown editing, real model debugging, multi-model comparison, evaluation sets, AI review (LLM-as-judge), and invocation audits.
+- **Extended asset governance** — DataSource, KnowledgeBase, and Plugin assets support immutable versions, publishing, rollback, grants, encrypted secrets, connection tests, and invocation audits; this phase focuses on registry governance without runtime execution.
 - **Agent conversation runtime** — pin prompt versions and model settings, with persistent multi-turn sessions, streaming debugging, API-key invocation, version-pinned conversations, run history, and token/cost/latency attribution.
+- **MCP tool access** — register remote MCP servers, encrypt credentials, check connectivity and tool catalogs, and run model tool calls inside Agent conversations with audited result replay.
 - **Modern admin console** — Vue 3, TypeScript, Naive UI, SoybeanAdmin, and server-backed sessions.
 
 ## Architecture

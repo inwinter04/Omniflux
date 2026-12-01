@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { NButton, NPopconfirm, NScrollbar, NSpace, NTag } from 'naive-ui';
+import { NCollapse, NCollapseItem, NText, NButton, NPopconfirm, NScrollbar, NSpace, NTag } from 'naive-ui';
 import type { DataTableColumns } from 'naive-ui';
 import { formatTime } from '@/utils/admin-status';
 import { formatCurrency } from '@/utils/currency';
@@ -22,9 +22,14 @@ const props = defineProps<{
 
 const emit = defineEmits<{ back: [] }>();
 
+type ChatToolStep = Api.Management.AgentToolEvent & {
+  pending?: boolean;
+};
+
 type ChatMessage = Api.Management.AgentMessage & {
   pending?: boolean;
   error?: string;
+  toolSteps?: ChatToolStep[];
 };
 
 const loading = ref(true);
@@ -251,6 +256,26 @@ async function send() {
           assistant.content += delta;
           void scrollToLatest();
         },
+        onToolCall: event => {
+          const assistant = messages.value[messages.value.length - 1];
+          assistant.toolSteps = [
+            ...(assistant.toolSteps ?? []),
+            { ...event, arguments: event.arguments ?? '', pending: true }
+          ];
+          void scrollToLatest();
+        },
+        onToolResult: event => {
+          const assistant = messages.value[messages.value.length - 1];
+          const steps = [...(assistant.toolSteps ?? [])];
+          const index = steps.findIndex(
+            item => item.pending && item.server === event.server && item.tool === event.tool
+          );
+          const nextStep: ChatToolStep = { ...event, arguments: event.arguments ?? '', pending: false };
+          if (index >= 0) steps[index] = nextStep;
+          else steps.push(nextStep);
+          assistant.toolSteps = steps;
+          void scrollToLatest();
+        },
         onResult: result => {
           const assistant = messages.value[messages.value.length - 1];
           assistant.pending = false;
@@ -309,6 +334,46 @@ function statusText(status: string) {
 
 function numberValue(value: unknown) {
   return typeof value === 'number' ? value : null;
+}
+
+function messageToolSteps(message: ChatMessage): ChatToolStep[] {
+  // 用户消息与 assistant 共用 run_id；工具步骤回放只挂在 assistant 消息上，避免重复面板。
+  if (message.role !== 'assistant') return [];
+  if (message.toolSteps?.length) return message.toolSteps;
+  const run = message.run_id ? runMap.value.get(message.run_id) : null;
+  return (
+    run?.tool_calls?.map(item => ({
+      server: item.server_name,
+      tool: item.tool,
+      arguments: JSON.stringify(item.arguments),
+      success: item.success,
+      result: item.result,
+      error: item.error_message ?? undefined,
+      duration_ms: item.duration_ms,
+      pending: false
+    })) ?? []
+  );
+}
+
+function toolArgumentsSummary(value?: string) {
+  const text = value || '';
+  return text.length > 240 ? `${text.slice(0, 240)}...` : text;
+}
+
+function toolResultSummary(step: ChatToolStep) {
+  const text = step.error || step.result || '';
+  return text.length > 320 ? `${text.slice(0, 320)}...` : text;
+}
+
+function toolStepStatusType(step: ChatToolStep) {
+  if (step.pending) return 'info' as const;
+  return step.success ? ('success' as const) : ('error' as const);
+}
+
+function toolStepStatusText(step: ChatToolStep) {
+  if (step.pending) return $t('business.mcpTools.stepRunning');
+  if (step.success) return $t('business.success');
+  return $t('business.failed');
 }
 
 function formatChatTime(value: string) {
@@ -476,6 +541,36 @@ function formatChatTime(value: string) {
                           </NSpace>
                           <NCard size="small" :embedded="message.role === 'user'" :bordered="message.role === 'user'">
                             <MarkdownPreview v-if="message.content" compact :source="message.content" />
+                            <NCollapse v-if="messageToolSteps(message).length" class="mt-8px">
+                              <NCollapseItem
+                                :title="$t('business.mcpTools.toolSteps', { count: messageToolSteps(message).length })"
+                                name="tool-steps"
+                              >
+                                <div v-for="(step, index) in messageToolSteps(message)" :key="index" class="mb-8px">
+                                  <NSpace align="center" :size="8">
+                                    <NTag size="small" :bordered="false" :type="toolStepStatusType(step)">
+                                      {{ toolStepStatusText(step) }}
+                                    </NTag>
+                                    <NText class="text-12px" strong>
+                                      {{ step.server }}__{{ step.tool }}
+                                    </NText>
+                                    <NText v-if="typeof step.duration_ms === 'number'" depth="3" class="text-12px">
+                                      {{ step.duration_ms }} ms
+                                    </NText>
+                                  </NSpace>
+                                  <NText depth="2" class="mt-2px block break-all text-12px">
+                                    {{ toolArgumentsSummary(step.arguments) }}
+                                  </NText>
+                                  <NText
+                                    v-if="toolResultSummary(step)"
+                                    depth="2"
+                                    class="mt-2px block break-all text-12px"
+                                  >
+                                    {{ toolResultSummary(step) }}
+                                  </NText>
+                                </div>
+                              </NCollapseItem>
+                            </NCollapse>
                             <NSpace v-if="message.pending && !message.content" align="center">
                               <NSpin size="small" />
                               <NText depth="2">{{ $t('business.generating-response') }}</NText>

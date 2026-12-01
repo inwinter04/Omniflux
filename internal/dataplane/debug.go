@@ -19,6 +19,7 @@ const maxDebugResponseBytes = 1024 * 1024
 
 type DebugResult struct {
 	Response        string
+	ToolCalls       []schemas.ChatAssistantMessageToolCall
 	Provider        string
 	UpstreamModel   string
 	InputTokens     int64
@@ -54,6 +55,9 @@ func (d Deps) DebugConversation(ctx context.Context, organizationID, serviceID u
 	}
 	result := DebugResult{TotalMS: int(time.Since(start).Milliseconds())}
 	result.Response = debugResponseContent(response)
+	if len(response.Choices) > 0 && response.Choices[0].Message != nil && response.Choices[0].Message.ChatAssistantMessage != nil {
+		result.ToolCalls = response.Choices[0].Message.ChatAssistantMessage.ToolCalls
+	}
 	result.Provider = string(response.ExtraFields.RoutingInfo.Provider)
 	result.UpstreamModel = response.ExtraFields.RoutingInfo.Model
 	usage := usageFromBifrost(response.Usage)
@@ -73,6 +77,11 @@ func (d Deps) DebugCompletionStream(ctx context.Context, organizationID, service
 }
 
 func (d Deps) DebugConversationStream(ctx context.Context, organizationID, serviceID uuid.UUID, messages []schemas.ChatMessage, params *schemas.ChatParameters) (<-chan DebugStreamEvent, error) {
+	return d.DebugConversationStreamQuiet(ctx, organizationID, serviceID, messages, params, false)
+}
+
+// DebugConversationStreamQuiet 在 Agent 工具循环中缓冲文本增量，避免把将要执行工具的中间轮次提前推给客户端。
+func (d Deps) DebugConversationStreamQuiet(ctx context.Context, organizationID, serviceID uuid.UUID, messages []schemas.ChatMessage, params *schemas.ChatParameters, suppressDeltas bool) (<-chan DebugStreamEvent, error) {
 	chain, bctx, request, start, err := d.prepareConversationRequest(ctx, organizationID, serviceID, messages, params)
 	if err != nil {
 		return nil, err
@@ -86,6 +95,7 @@ func (d Deps) DebugConversationStream(ctx context.Context, organizationID, servi
 		defer close(events)
 		result := DebugResult{}
 		var content strings.Builder
+		var streamToolCalls []schemas.ChatAssistantMessageToolCall
 		var snapshot usageSnapshot
 		var servedAccountID string
 		for chunk := range stream {
@@ -106,6 +116,9 @@ func (d Deps) DebugConversationStream(ctx context.Context, organizationID, servi
 				snapshot = usageSnapshot(usage)
 			}
 			for _, choice := range response.Choices {
+				if choice.Delta != nil && len(choice.Delta.ToolCalls) > 0 {
+					streamToolCalls = mergeStreamToolCalls(streamToolCalls, choice.Delta.ToolCalls)
+				}
 				if choice.Delta == nil || choice.Delta.Content == nil || *choice.Delta.Content == "" {
 					continue
 				}
@@ -119,12 +132,13 @@ func (d Deps) DebugConversationStream(ctx context.Context, organizationID, servi
 					return
 				}
 				content.WriteString(delta)
-				if !sendDebugStreamEvent(ctx, events, DebugStreamEvent{Delta: delta}) {
+				if !suppressDeltas && !sendDebugStreamEvent(ctx, events, DebugStreamEvent{Delta: delta}) {
 					return
 				}
 			}
 		}
 		result.Response = content.String()
+		result.ToolCalls = mergeStreamToolCalls(result.ToolCalls, streamToolCalls)
 		result.TotalMS = int(time.Since(start).Milliseconds())
 		result.InputTokens, result.OutputTokens, result.CachedTokens, result.ReasoningTokens = snapshot.InputTokens, snapshot.OutputTokens, snapshot.CachedTokens, snapshot.ReasoningTokens
 		if served, err := chain.findCandidate(result.Provider, result.UpstreamModel, servedAccountID); err == nil {
@@ -197,4 +211,37 @@ func sendDebugStreamEvent(ctx context.Context, events chan<- DebugStreamEvent, e
 	case <-ctx.Done():
 		return false
 	}
+}
+
+// mergeStreamToolCalls 将多个 chunk 中的增量工具调用按 index 合并成完整调用。
+func mergeStreamToolCalls(existing, deltas []schemas.ChatAssistantMessageToolCall) []schemas.ChatAssistantMessageToolCall {
+	result := existing
+	for _, delta := range deltas {
+		found := false
+		for i := range result {
+			if result[i].Index != delta.Index {
+				continue
+			}
+			if delta.ID != nil && *delta.ID != "" {
+				id := *delta.ID
+				result[i].ID = &id
+			}
+			if delta.Function.Name != nil && *delta.Function.Name != "" {
+				name := *delta.Function.Name
+				result[i].Function.Name = &name
+			}
+			result[i].Function.Arguments += delta.Function.Arguments
+			if delta.Type != nil {
+				value := *delta.Type
+				result[i].Type = &value
+			}
+			found = true
+			break
+		}
+		if !found {
+			item := delta
+			result = append(result, item)
+		}
+	}
+	return result
 }

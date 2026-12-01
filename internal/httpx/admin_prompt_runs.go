@@ -217,7 +217,7 @@ func (d ServerDeps) executePromptRun(ctx context.Context, principal auth.Princip
 		response.Error = "failed-to-create-a-run-record"
 		return response
 	}
-	plane := dataplane.Deps{Logger: d.Logger, Pool: d.Pool, Engine: d.Engine}
+	plane := dataplane.Deps{Logger: d.Logger, Pool: d.Pool, Engine: d.Engine, MasterKey: d.MasterKey}
 	result, err := plane.DebugCompletion(ctx, principal.OrganizationID, serviceID, runContext.rendered, runContext.spec.OutputSchema)
 	if err != nil {
 		response.Status = "failed"
@@ -397,7 +397,7 @@ func (d ServerDeps) streamPromptRun(w http.ResponseWriter, r *http.Request, prin
 		return true
 	}
 	writeEvent("started", map[string]any{"run_id": runID.String(), "group_id": groupID.String(), "version": runContext.version})
-	plane := dataplane.Deps{Logger: d.Logger, Pool: d.Pool, Engine: d.Engine}
+	plane := dataplane.Deps{Logger: d.Logger, Pool: d.Pool, Engine: d.Engine, MasterKey: d.MasterKey}
 	response := promptRunResponse{ID: runID.String(), GroupID: groupID.String(), Kind: "single", Version: runContext.version, VersionID: runContext.versionID.String(), ModelServiceID: serviceID.String(), Status: "running"}
 	events, err := plane.DebugCompletionStream(r.Context(), principal.OrganizationID, serviceID, runContext.rendered, runContext.spec.OutputSchema)
 	if err != nil {

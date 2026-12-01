@@ -27,6 +27,7 @@ type assetResponse struct {
 	LatestVersion    int       `json:"latest_version"`
 	CurrentVersionID *string   `json:"current_version_id"`
 	CurrentVersion   *int      `json:"current_version"`
+	Subtype          string    `json:"subtype,omitempty"`
 	HasDraft         bool      `json:"has_draft"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
@@ -46,8 +47,9 @@ type assetVersionResponse struct {
 
 type assetDetailResponse struct {
 	assetResponse
-	Spec     json.RawMessage        `json:"spec"`
-	Versions []assetVersionResponse `json:"versions"`
+	Spec         json.RawMessage        `json:"spec"`
+	SecretFields []string               `json:"secret_fields"`
+	Versions     []assetVersionResponse `json:"versions"`
 }
 
 type createAssetRequest struct {
@@ -120,21 +122,50 @@ func normalizeAssetSpec(raw json.RawMessage) (asset.PromptSpec, []byte, error) {
 	return spec, canonical, nil
 }
 
-func normalizeTypedAssetSpec(assetType string, raw json.RawMessage) ([]byte, string, error) {
+func normalizeTypedAssetSpec(assetType string, raw json.RawMessage) ([]byte, []string, error) {
 	switch assetType {
 	case "prompt_template":
 		spec, canonical, err := normalizeAssetSpec(raw)
-		return canonical, spec.ModelServiceID, err
+		return canonical, []string{spec.ModelServiceID}, err
 	case "agent":
 		spec, err := asset.ParseAgentSpec(raw)
 		if err != nil {
-			return nil, "", assetError(http.StatusBadRequest, "AGENT_SPEC_INVALID", "agentSpecInvalid")
+			return nil, nil, assetError(http.StatusBadRequest, "AGENT_SPEC_INVALID", "agentSpecInvalid")
 		}
 		canonical, err := json.Marshal(spec)
-		return canonical, spec.ModelServiceID, err
+		return canonical, []string{spec.ModelServiceID}, err
+	case "datasource":
+		spec, err := asset.ParseDataSourceSpec(raw)
+		if err != nil {
+			return nil, nil, assetConfigWriteError(err)
+		}
+		canonical, err := json.Marshal(spec)
+		return canonical, nil, err
+	case "knowledge_base":
+		spec, err := asset.ParseKnowledgeBaseSpec(raw)
+		if err != nil {
+			return nil, nil, assetConfigWriteError(err)
+		}
+		canonical, err := json.Marshal(spec)
+		return canonical, nil, err
+	case "plugin":
+		spec, err := asset.ParsePluginSpec(raw)
+		if err != nil {
+			return nil, nil, assetConfigWriteError(err)
+		}
+		canonical, err := json.Marshal(spec)
+		return canonical, nil, err
 	default:
-		return nil, "", assetError(http.StatusBadRequest, "ASSET_TYPE_INVALID", "asset-types-support-only-prompt-template")
+		return nil, nil, assetError(http.StatusBadRequest, "ASSET_CONFIG_INVALID", "asset-config-type-invalid", map[string]any{"field": "asset_type"})
 	}
+}
+
+func assetConfigWriteError(err error) error {
+	var configErr *asset.ConfigError
+	if errors.As(err, &configErr) {
+		return assetError(http.StatusBadRequest, "ASSET_CONFIG_INVALID", configErr.Reason, map[string]any{"field": configErr.Field})
+	}
+	return assetError(http.StatusBadRequest, "ASSET_CONFIG_INVALID", "asset-config-field-invalid")
 }
 
 func validateAssetModelService(ctx context.Context, q rowQuerier, organizationID uuid.UUID, modelServiceID string) error {
@@ -156,7 +187,49 @@ func validateAssetModelService(ctx context.Context, q rowQuerier, organizationID
 	return nil
 }
 
+func modelServiceExists(ctx context.Context, q rowQuerier, organizationID uuid.UUID, modelServiceID string) (bool, error) {
+	if modelServiceID == "" {
+		return false, nil
+	}
+	serviceID, _ := uuid.Parse(modelServiceID)
+	var exists bool
+	if err := q.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM model_services WHERE id = $1 AND organization_id = $2
+		)
+	`, serviceID, organizationID).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
+func assetConfigError(field, reason string) error {
+	return assetError(http.StatusBadRequest, "ASSET_CONFIG_INVALID", reason, map[string]any{"field": field})
+}
+
 func validateTypedAssetReferences(ctx context.Context, q rowQuerier, organizationID uuid.UUID, assetType string, raw json.RawMessage) error {
+	if assetType == "knowledge_base" {
+		spec, err := asset.ParseKnowledgeBaseSpec(raw)
+		if err != nil {
+			return assetConfigWriteError(err)
+		}
+		for field, serviceID := range map[string]string{
+			"embedding_model_service_id": spec.EmbeddingModelServiceID,
+			"rerank_model_service_id":    spec.RerankModelServiceID,
+		} {
+			if serviceID == "" {
+				continue
+			}
+			serviceExists, err := modelServiceExists(ctx, q, organizationID, serviceID)
+			if err != nil {
+				return err
+			}
+			if !serviceExists {
+				return assetConfigError(field, "asset-config-model-service-not-found")
+			}
+		}
+		return nil
+	}
 	if assetType != "agent" {
 		return nil
 	}
@@ -180,6 +253,19 @@ func validateTypedAssetReferences(ctx context.Context, q rowQuerier, organizatio
 	if !exists {
 		return assetError(http.StatusBadRequest, "AGENT_PROMPT_VERSION_NOT_FOUND", "the-referenced-prompt-version-does-not")
 	}
+	for _, binding := range spec.MCPTools {
+		serverID, _ := uuid.Parse(binding.ServerID)
+		if err := q.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM mcp_servers WHERE id = $1 AND organization_id = $2
+			)
+		`, serverID, organizationID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return assetError(http.StatusBadRequest, "AGENT_MCP_SERVER_NOT_FOUND", "the-bound-mcp-server-does-not")
+		}
+	}
 	return nil
 }
 
@@ -199,25 +285,51 @@ func validateAssetMetadata(name, description string) (string, string, error) {
 }
 
 func assetReadPermission(assetType string) string {
-	if assetType == "agent" {
+	switch assetType {
+	case "agent":
 		return auth.PermAgentRead
+	case "datasource":
+		return auth.PermDataSourceRead
+	case "knowledge_base":
+		return auth.PermKnowledgeBaseRead
+	case "plugin":
+		return auth.PermPluginRead
+	default:
+		return auth.PermPromptRead
 	}
-	return auth.PermPromptRead
 }
 
 func assetManagePermission(assetType string) string {
-	if assetType == "agent" {
+	switch assetType {
+	case "agent":
 		return auth.PermAgentManage
+	case "datasource":
+		return auth.PermDataSourceManage
+	case "knowledge_base":
+		return auth.PermKnowledgeBaseManage
+	case "plugin":
+		return auth.PermPluginManage
+	default:
+		return auth.PermPromptManage
 	}
-	return auth.PermPromptManage
+}
+
+var assetReadPermissions = []string{
+	auth.PermPromptRead, auth.PermAgentRead,
+	auth.PermDataSourceRead, auth.PermKnowledgeBaseRead, auth.PermPluginRead,
+}
+
+var assetManagePermissions = []string{
+	auth.PermPromptManage, auth.PermAgentManage,
+	auth.PermDataSourceManage, auth.PermKnowledgeBaseManage, auth.PermPluginManage,
 }
 
 func (d ServerDeps) requireAssetAccess(w http.ResponseWriter, r *http.Request, principal auth.Principal, assetID uuid.UUID, write bool) bool {
 	if write {
-		if d.requireAnyPermission(w, principal, auth.PermPromptManage, auth.PermAgentManage) != nil {
+		if d.requireAnyPermission(w, principal, assetManagePermissions...) != nil {
 			return false
 		}
-	} else if d.requireAnyPermission(w, principal, auth.PermPromptRead, auth.PermAgentRead) != nil {
+	} else if d.requireAnyPermission(w, principal, assetReadPermissions...) != nil {
 		return false
 	}
 	var assetType string
@@ -253,30 +365,38 @@ func (d ServerDeps) Assets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	assetType := r.URL.Query().Get("type")
-	if assetType != "" && assetType != "prompt_template" && assetType != "agent" {
-		adminError(w, http.StatusBadRequest, "ASSET_TYPE_INVALID", "asset-types-support-only-prompt-template", nil)
+	supportedAssetType := assetType == "" || assetType == "prompt_template" || assetType == "agent" ||
+		assetType == "datasource" || assetType == "knowledge_base" || assetType == "plugin"
+	if !supportedAssetType {
+		adminError(w, http.StatusBadRequest, "ASSET_CONFIG_INVALID", "asset-config-type-invalid", map[string]any{"field": "type"})
 		return
 	}
 	if assetType != "" {
 		if d.requirePermission(w, principal, assetReadPermission(assetType)) != nil {
 			return
 		}
-	} else if d.requireAnyPermission(w, principal, auth.PermPromptRead, auth.PermAgentRead) != nil {
+	} else if d.requireAnyPermission(w, principal, assetReadPermissions...) != nil {
 		return
 	}
 	canPrompt := principal.HasPermission(auth.PermPromptRead)
 	canAgent := principal.HasPermission(auth.PermAgentRead)
+	canDataSource := principal.HasPermission(auth.PermDataSourceRead)
+	canKnowledgeBase := principal.HasPermission(auth.PermKnowledgeBaseRead)
+	canPlugin := principal.HasPermission(auth.PermPluginRead)
 	rows, err := d.Pool.Query(r.Context(), `
 		SELECT a.id, a.asset_type, a.name, a.description, u.email, a.status,
-		       a.latest_version, cv.id, cv.version, a.created_at, a.updated_at
+		       a.latest_version, cv.id, cv.version, a.created_at, a.updated_at, latest.spec
 		FROM assets a
 		JOIN users u ON u.id = a.owner_user_id
 		LEFT JOIN asset_versions cv ON cv.id = a.current_version_id
+		LEFT JOIN asset_versions latest ON latest.asset_id = a.id AND latest.version = a.latest_version
 		WHERE a.organization_id = $1
 		  AND ($2 = '' OR a.asset_type = $2)
-		  AND (($3 AND a.asset_type = 'prompt_template') OR ($4 AND a.asset_type = 'agent'))
+		  AND (($3 AND a.asset_type = 'prompt_template') OR ($4 AND a.asset_type = 'agent') OR
+		       ($5 AND a.asset_type = 'datasource') OR ($6 AND a.asset_type = 'knowledge_base') OR
+		       ($7 AND a.asset_type = 'plugin'))
 		ORDER BY a.updated_at DESC
-	`, principal.OrganizationID, assetType, canPrompt, canAgent)
+	`, principal.OrganizationID, assetType, canPrompt, canAgent, canDataSource, canKnowledgeBase, canPlugin)
 	if err != nil {
 		adminError(w, http.StatusInternalServerError, "ASSET_LIST_FAILED", "failed-to-query-assets", nil)
 		return
@@ -294,12 +414,42 @@ func (d ServerDeps) Assets(w http.ResponseWriter, r *http.Request) {
 	adminOK(w, list)
 }
 
+func assetSubtype(assetType string, rawSpec json.RawMessage) (string, error) {
+	switch assetType {
+	case "datasource":
+		spec, err := asset.ParseDataSourceSpec(rawSpec)
+		if err != nil {
+			return "", err
+		}
+		return spec.Type, nil
+	case "knowledge_base":
+		spec, err := asset.ParseKnowledgeBaseSpec(rawSpec)
+		if err != nil {
+			return "", err
+		}
+		return spec.Backend, nil
+	case "plugin":
+		spec, err := asset.ParsePluginSpec(rawSpec)
+		if err != nil {
+			return "", err
+		}
+		return spec.Type, nil
+	default:
+		return "", nil
+	}
+}
+
 func scanAssetResponse(scan func(dest ...any) error) (assetResponse, error) {
 	var item assetResponse
 	var id uuid.UUID
 	var currentID *uuid.UUID
+	var latestSpec json.RawMessage
 	err := scan(&id, &item.AssetType, &item.Name, &item.Description, &item.OwnerEmail, &item.Status,
-		&item.LatestVersion, &currentID, &item.CurrentVersion, &item.CreatedAt, &item.UpdatedAt)
+		&item.LatestVersion, &currentID, &item.CurrentVersion, &item.CreatedAt, &item.UpdatedAt, &latestSpec)
+	if err != nil {
+		return item, err
+	}
+	item.Subtype, err = assetSubtype(item.AssetType, latestSpec)
 	if err != nil {
 		return item, err
 	}
@@ -353,6 +503,16 @@ func (d ServerDeps) AssetDetail(w http.ResponseWriter, r *http.Request) {
 		detail.CurrentVersionID = &value
 	}
 	detail.HasDraft = detail.CurrentVersion == nil || *detail.CurrentVersion != detail.LatestVersion
+	detail.Subtype, err = assetSubtype(detail.AssetType, detail.Spec)
+	if err != nil {
+		adminError(w, http.StatusInternalServerError, "ASSET_DETAIL_FAILED", "failed-to-query-asset-details", nil)
+		return
+	}
+	detail.SecretFields, err = assetSecretFields(r.Context(), d.Pool, assetID)
+	if err != nil {
+		adminError(w, http.StatusInternalServerError, "ASSET_DETAIL_FAILED", "failed-to-query-asset-details", nil)
+		return
+	}
 	detail.Versions = []assetVersionResponse{}
 	rows, err := d.Pool.Query(r.Context(), `
 		SELECT v.id, v.version, v.source_version_id, creator.email, v.created_at,
@@ -391,7 +551,7 @@ func (d ServerDeps) AssetDetail(w http.ResponseWriter, r *http.Request) {
 
 func (d ServerDeps) CreateAsset(w http.ResponseWriter, r *http.Request) {
 	principal, ok := auth.FromContext(r.Context())
-	if !ok || d.requireAnyPermission(w, principal, auth.PermPromptManage, auth.PermAgentManage) != nil {
+	if !ok {
 		return
 	}
 	var body createAssetRequest
@@ -402,24 +562,28 @@ func (d ServerDeps) CreateAsset(w http.ResponseWriter, r *http.Request) {
 	if assetType == "" {
 		assetType = "prompt_template"
 	}
-	if assetType == "prompt_template" || assetType == "agent" {
-		if d.requirePermission(w, principal, assetManagePermission(assetType)) != nil {
-			return
-		}
+	if !supportedAssetCreateType(assetType) {
+		adminError(w, http.StatusBadRequest, "ASSET_CONFIG_INVALID", "asset-config-type-invalid", map[string]any{"field": "asset_type"})
+		return
+	}
+	if d.requirePermission(w, principal, assetManagePermission(assetType)) != nil {
+		return
 	}
 	name, description, err := validateAssetMetadata(body.Name, body.Description)
 	if err != nil {
 		writeAssetError(w, err, "ASSET_CREATE_FAILED", "create-asset-failed")
 		return
 	}
-	canonical, modelServiceID, err := normalizeTypedAssetSpec(assetType, body.Spec)
+	canonical, modelServiceIDs, err := normalizeTypedAssetSpec(assetType, body.Spec)
 	if err != nil {
 		writeAssetError(w, err, "ASSET_CREATE_FAILED", "create-asset-failed")
 		return
 	}
-	if err := validateAssetModelService(r.Context(), d.Pool, principal.OrganizationID, modelServiceID); err != nil {
-		writeAssetError(w, err, "ASSET_CREATE_FAILED", "create-asset-failed")
-		return
+	for _, modelServiceID := range modelServiceIDs {
+		if err := validateAssetModelService(r.Context(), d.Pool, principal.OrganizationID, modelServiceID); err != nil {
+			writeAssetError(w, err, "ASSET_CREATE_FAILED", "create-asset-failed")
+			return
+		}
 	}
 	if err := validateTypedAssetReferences(r.Context(), d.Pool, principal.OrganizationID, assetType, canonical); err != nil {
 		writeAssetError(w, err, "ASSET_CREATE_FAILED", "create-asset-failed")
@@ -459,6 +623,11 @@ func (d ServerDeps) CreateAsset(w http.ResponseWriter, r *http.Request) {
 	adminOK(w, map[string]any{"id": assetID.String(), "version_id": versionID.String(), "version": 1})
 }
 
+func supportedAssetCreateType(assetType string) bool {
+	return assetType == "prompt_template" || assetType == "agent" || assetType == "datasource" ||
+		assetType == "knowledge_base" || assetType == "plugin"
+}
+
 func (d ServerDeps) UpdateAsset(w http.ResponseWriter, r *http.Request) {
 	principal, ok := auth.FromContext(r.Context())
 	if !ok {
@@ -491,14 +660,16 @@ func (d ServerDeps) UpdateAsset(w http.ResponseWriter, r *http.Request) {
 		writeAssetError(w, err, "ASSET_UPDATE_FAILED", "update-asset-failed")
 		return
 	}
-	canonical, modelServiceID, err := normalizeTypedAssetSpec(assetType, body.Spec)
+	canonical, modelServiceIDs, err := normalizeTypedAssetSpec(assetType, body.Spec)
 	if err != nil {
 		writeAssetError(w, err, "ASSET_UPDATE_FAILED", "update-asset-failed")
 		return
 	}
-	if err := validateAssetModelService(r.Context(), d.Pool, principal.OrganizationID, modelServiceID); err != nil {
-		writeAssetError(w, err, "ASSET_UPDATE_FAILED", "update-asset-failed")
-		return
+	for _, modelServiceID := range modelServiceIDs {
+		if err := validateAssetModelService(r.Context(), d.Pool, principal.OrganizationID, modelServiceID); err != nil {
+			writeAssetError(w, err, "ASSET_UPDATE_FAILED", "update-asset-failed")
+			return
+		}
 	}
 	if err := validateTypedAssetReferences(r.Context(), d.Pool, principal.OrganizationID, assetType, canonical); err != nil {
 		writeAssetError(w, err, "ASSET_UPDATE_FAILED", "update-asset-failed")
@@ -580,16 +751,16 @@ func (d ServerDeps) PublishAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = pgx.BeginFunc(r.Context(), d.Pool, func(tx pgx.Tx) error {
-		var status string
+		var assetType, status string
 		var latestVersion, oldCurrentVersion *int
 		var currentID *uuid.UUID
 		err := tx.QueryRow(r.Context(), `
-			SELECT a.status, a.latest_version, a.current_version_id, cv.version
+			SELECT a.asset_type, a.status, a.latest_version, a.current_version_id, cv.version
 			FROM assets a
 			LEFT JOIN asset_versions cv ON cv.id = a.current_version_id
 			WHERE a.id = $1 AND a.organization_id = $2
 			FOR UPDATE OF a
-		`, assetID, principal.OrganizationID).Scan(&status, &latestVersion, &currentID, &oldCurrentVersion)
+		`, assetID, principal.OrganizationID).Scan(&assetType, &status, &latestVersion, &currentID, &oldCurrentVersion)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return assetError(http.StatusNotFound, "ASSET_NOT_FOUND", "asset-does-not-exist-or-does")
 		}
@@ -631,8 +802,8 @@ func (d ServerDeps) PublishAsset(w http.ResponseWriter, r *http.Request) {
 			INSERT INTO audit_events(organization_id, actor_user_id, actor_type, action, resource_type, resource_id, before_state, after_state)
 			VALUES ($1,$2,'user','asset.published','asset',$3,$4,$5)
 		`, principal.OrganizationID, principal.UserID, assetID.String(),
-			auditJSON(map[string]any{"current_version_id": currentID}),
-			auditJSON(map[string]any{"version_id": versionID.String(), "version": targetVersion, "status": "published"}))
+			auditJSON(map[string]any{"asset_type": assetType, "current_version_id": currentID}),
+			auditJSON(map[string]any{"asset_type": assetType, "version_id": versionID.String(), "version": targetVersion, "status": "published"}))
 		return err
 	})
 	if err != nil {
@@ -667,12 +838,12 @@ func (d ServerDeps) RollbackAsset(w http.ResponseWriter, r *http.Request) {
 	newVersionID := uuid.New()
 	var newVersion int
 	err = pgx.BeginFunc(r.Context(), d.Pool, func(tx pgx.Tx) error {
-		var status string
+		var assetType, status string
 		var latestVersion int
 		err := tx.QueryRow(r.Context(), `
-			SELECT status, latest_version FROM assets
+			SELECT asset_type, status, latest_version FROM assets
 			WHERE id = $1 AND organization_id = $2 FOR UPDATE
-		`, assetID, principal.OrganizationID).Scan(&status, &latestVersion)
+		`, assetID, principal.OrganizationID).Scan(&assetType, &status, &latestVersion)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return assetError(http.StatusNotFound, "ASSET_NOT_FOUND", "asset-does-not-exist-or-does")
 		}
@@ -715,8 +886,8 @@ func (d ServerDeps) RollbackAsset(w http.ResponseWriter, r *http.Request) {
 			INSERT INTO audit_events(organization_id, actor_user_id, actor_type, action, resource_type, resource_id, before_state, after_state)
 			VALUES ($1,$2,'user','asset.rolled_back','asset',$3,$4,$5)
 		`, principal.OrganizationID, principal.UserID, assetID.String(),
-			auditJSON(map[string]any{"version": latestVersion}),
-			auditJSON(map[string]any{"source_version": sourceVersion, "version": newVersion, "version_id": newVersionID.String()}))
+			auditJSON(map[string]any{"asset_type": assetType, "version": latestVersion}),
+			auditJSON(map[string]any{"asset_type": assetType, "source_version": sourceVersion, "version": newVersion, "version_id": newVersionID.String()}))
 		return err
 	})
 	if err != nil {
@@ -750,12 +921,12 @@ func (d ServerDeps) UpdateAssetStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = pgx.BeginFunc(r.Context(), d.Pool, func(tx pgx.Tx) error {
-		var oldStatus string
+		var assetType, oldStatus string
 		var currentVersionID *uuid.UUID
 		err := tx.QueryRow(r.Context(), `
-			SELECT status, current_version_id FROM assets
+			SELECT asset_type, status, current_version_id FROM assets
 			WHERE id = $1 AND organization_id = $2 FOR UPDATE
-		`, assetID, principal.OrganizationID).Scan(&oldStatus, &currentVersionID)
+		`, assetID, principal.OrganizationID).Scan(&assetType, &oldStatus, &currentVersionID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return assetError(http.StatusNotFound, "ASSET_NOT_FOUND", "asset-does-not-exist-or-does")
 		}
@@ -778,7 +949,8 @@ func (d ServerDeps) UpdateAssetStatus(w http.ResponseWriter, r *http.Request) {
 			INSERT INTO audit_events(organization_id, actor_user_id, actor_type, action, resource_type, resource_id, before_state, after_state)
 			VALUES ($1,$2,'user','asset.status_changed','asset',$3,$4,$5)
 		`, principal.OrganizationID, principal.UserID, assetID.String(),
-			auditJSON(map[string]any{"status": oldStatus}), auditJSON(map[string]any{"status": body.Status}))
+			auditJSON(map[string]any{"asset_type": assetType, "status": oldStatus}),
+			auditJSON(map[string]any{"asset_type": assetType, "status": body.Status}))
 		return err
 	})
 	if err != nil {

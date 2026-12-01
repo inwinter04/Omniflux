@@ -21,7 +21,7 @@ Omniflux organizes entities across **Organization → Department → Project →
 
 ## Role-Based Access Control (RBAC)
 
-Omniflux provides five assignable built-in presets: `pending`, `viewer`, `developer`, `project_admin`, and `org_admin`. `pending` has no permissions; `viewer` is read-only; `developer` manages keys, prompts, evaluations, and Agents within authorized scopes; `project_admin` has the provider, routing, model-service, asset, key, and budget permissions needed for project governance; `org_admin` has all 26 organization permission nodes.
+Omniflux provides five assignable built-in presets: `pending`, `viewer`, `developer`, `project_admin`, and `org_admin`. `pending` has no permissions; `viewer` is read-only; `developer` manages keys, prompts, evaluations, and Agents within authorized scopes; `project_admin` has the provider, routing, model-service, asset, key, and budget permissions needed for project governance; `org_admin` has all 32 organization permission nodes.
 
 `org_owner` and `platform_admin` are protected roles with organization-wide and platform-wide authority respectively; they are not assigned through ordinary member assignment APIs.
 

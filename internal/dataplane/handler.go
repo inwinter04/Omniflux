@@ -40,6 +40,7 @@ type Deps struct {
 	Engine                *bifrostx.Engine
 	FX                    *fx.Service
 	APIKeyPepper          string
+	MasterKey             []byte
 	BudgetFailOpen        bool
 	TrustedProxies        []netip.Prefix
 	Alerts                *alerts.Service

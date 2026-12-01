@@ -88,7 +88,7 @@ For enterprise OIDC sign-in and payload compliance, see the [Enterprise Access &
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /api/v1/permissions/catalog` | Query all 7 modules / 26 permission nodes and 5 system presets (`pending` / `viewer` / `developer` / `project_admin` / `org_admin`) |
+| `GET /api/v1/permissions/catalog` | Query all 7 modules / 32 permission nodes and 5 system presets (`pending` / `viewer` / `developer` / `project_admin` / `org_admin`) |
 | `GET /api/v1/permission-groups` | List organization-level custom permission groups (platform administrators can filter by `organization_id`) |
 | `POST /api/v1/permission-groups` | Create a custom permission group (requires `permission_group:manage`; cannot exceed the operator's own effective permissions) |
 | `PATCH /api/v1/permission-groups/{id}` | Update a custom permission group's name, description, and permission nodes |
@@ -259,17 +259,19 @@ Usage summaries and details cover business API calls, prompt debugging, and agen
 
 ## Enterprise Assets
 
-Asset types are `prompt_template` and `agent`. Assets are always isolated by organization; creating and updating produces an immutable draft version, which becomes visible to the data plane only after publishing. Updates and rollbacks must carry `expected_version` to prevent concurrent overwrites; a rollback copies a previously published version as a new version and does not modify history.
+Asset types are `prompt_template`, `agent`, `datasource`, `knowledge_base`, and `plugin`. Assets are always isolated by organization; creating and updating produces an immutable draft version, which becomes the current version only after publishing. Updates and rollbacks must carry `expected_version` to prevent concurrent overwrites; a rollback copies a previously published version as a new version and does not modify history. DataSource, KnowledgeBase, and Plugin assets provide registration, versioning, authorization, and audit governance in this phase; gateway query, retrieval, and plugin execution are not enabled yet. Asset list and detail responses include an optional `subtype`: DataSource uses `spec.type`, KnowledgeBase uses `spec.backend`, and Plugin uses `spec.type`; PromptTemplates and Agents omit the field. `subtype` is a stable identifier only; the admin console maps it to localized labels.
 
 | Endpoint | Description |
 | --- | --- |
 | `GET /api/v1/assets?type={assetType}` | List assets, optionally filtered by type |
-| `POST /api/v1/assets` | Create a PromptTemplate or Agent with draft v1 |
+| `POST /api/v1/assets` | Create an asset with draft v1 |
 | `GET /api/v1/assets/{id}` | Asset details, latest configuration, and version chain |
 | `PATCH /api/v1/assets/{id}` | Save a new draft version |
 | `POST /api/v1/assets/{id}/publish` | Publish the latest draft |
 | `POST /api/v1/assets/{id}/rollback` | Roll back and produce a new published version |
 | `PATCH /api/v1/assets/{id}/status` | Disable, re-enable, or archive an asset |
+| `PUT /api/v1/assets/{id}/secrets` | Replace only the sensitive fields present in the request; omitted fields are retained and empty strings are deleted |
+| `POST /api/v1/assets/{id}/test-connection` | Test DataSource connectivity; the result is not persisted |
 | `GET /api/v1/assets/{id}/versions/{versionID}` | Get a version's configuration snapshot |
 | `GET /api/v1/assets/{id}/versions/diff?from=...&to=...` | Get a unified diff between two versions |
 | `POST /api/v1/assets/{id}/render` | Render an admin-side preview using a specified version |
@@ -293,11 +295,47 @@ Asset types are `prompt_template` and `agent`. Assets are always isolated by org
 
 `asset_grants.actions` supports `read` and `invoke`. The data plane resolves grants by the project that owns the API Key; `read` governs configuration reads, and `invoke` governs rendering or Agent calls; admin-side write operations are controlled by RBAC. Archiving is irreversible, and all lifecycle and grant changes are written to the audit log.
 
+
+New asset types use dedicated RBAC nodes: `datasource:read/manage`, `knowledge_base:read/manage`, and `plugin:read/manage`. Draft saves validate required fields, enums, URLs, numeric ranges, and KnowledgeBase model-service references by asset type. Validation failures return `ASSET_CONFIG_INVALID` with a kebab-case `reason` and the field in `params.field`.
+
+DataSource `spec.type` accepts `postgresql`, `mysql`, `http_api`, `object_storage`, and `rest_service`; `mode` defaults to `readonly`. Database `host`, `port`, `database`, and `username`, plus HTTP/object-store `base_url` and `bucket`, are stored in version content. `query_policy.max_rows` defaults to 100 (1-10000), and `timeout_seconds` defaults to 5 seconds (1-60). KnowledgeBase `backend` is fixed to `external`; optional `retrieval_url`, `embedding_model_service_id`, `rerank_model_service_id`, chunking, vector store, sources, and governance fields are supported, and referenced model services must exist in the organization. Plugin `runtime.type` accepts `external_http` and `mcp_server`, `endpoint` must be HTTP/HTTPS, and `capabilities` accept only forms such as `network:host`, `secret:name:read/write`, `model:invoke`, and `database:name:readonly`.
+
+Sensitive fields are not part of immutable versions. DataSource accepts `password/token`, while KnowledgeBase and Plugin accept `api_key/token`. Secrets are stored as current asset values, rollback restores only the non-sensitive `spec`, and details return sorted `secret_fields`. Connection tests read the latest draft and current secrets: PostgreSQL runs `SELECT 1`; HTTP/REST/object-storage makes one GET to `base_url`, with status below 500 considered reachable; MySQL returns `supported:false`. Only `token` is used as a Bearer value in this phase; other credentials are stored but not interpreted. Redirects are not followed for credentialed requests, and results and audit records contain no secrets.
 An Agent configuration includes `prompt_template_id`, `prompt_version_id`, `model_service_id`, optional generation parameters, and `max_history_messages`. Each session pins the Agent version and initial variables at creation time, and later messages reuse these settings; admin-side sessions are isolated by the user who created them. Run records store the request/response, tokens, cost, latency, and errors; audit metadata does not store message or variable contents.
 
 Model debugging uses the existing model service routing, fallback, timeout, and price configuration. A single streaming run returns `started/delta/result/error` SSE events; a comparison covers at most 4 models. Run records store the version, tokens, cost, latency, provider, schema validation, and errors. `output_schema` is a standard JSON Schema with external references disallowed; model output is validated again on the server.
 
 Batch evaluation supports the deterministic rules `exact`, `contains`, and `regex` plus `judge` AI review; the evaluation request accepts `judge_model_service_id`, and the response includes score, review reason, review errors, summary scoring, per-service scores, and review-call cost. The write-back endpoint locates candidates by `provider + upstream_model`, applies `score / 5` to `quality_score`, writes an audit event for each candidate, and returns `updated_candidates` and `unresolved_runs`. A run covers at most 50 cases and 4 models with limited execution concurrency. Results can be used to compare match rate, cost, and latency; they do not represent human or model subjective scoring in open-ended semantics.
+
+### MCP servers
+
+MCP servers are organization-scoped remote resources. Only `streamable_http` and `sse` are supported; `stdio` is not accepted. Read access requires `agent:read`; writes and connectivity checks require `agent:manage`.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET /api/v1/mcp/servers` | | List MCP servers |
+| `POST /api/v1/mcp/servers` | | Create an MCP server |
+| `GET /api/v1/mcp/servers/{id}` | | Get an MCP server |
+| `PATCH /api/v1/mcp/servers/{id}` | | Update configuration; omitting `auth` keeps credentials and empty credential fields clear them; omitting `allowed_tools` / `blocked_tools` or passing null preserves them, while `[]` clears them |
+| `DELETE /api/v1/mcp/servers/{id}` | | Delete an MCP server |
+| `POST /api/v1/mcp/servers/{id}/check` | | Run initialize and tools/list and update the latest check |
+
+Fields include `id`, an organization-unique `name`, `description`, `transport`, `url`, `auth`, `allowed_tools`, `blocked_tools`, `timeout_seconds` (1-120, default 30), `enabled`, and the latest check result. `auth.type` accepts `none|bearer|headers`. The API returns only `has_credentials` and `credential_names`; token and header values are never returned. Blocked tools are excluded from check results and cannot execute at runtime.
+
+Lifecycle and check actions are audited as `mcp_server.created`, `mcp_server.updated`, `mcp_server.deleted`, and `mcp_server.checked`.
+
+Agent specs accept an optional field:
+
+```json
+{
+  "mcp_tools": [
+    {"server_id": "uuid", "tools": ["*"]}
+  ]
+}
+```
+
+Use `["*"]` for every effective tool on a server or list real tool names. Draft saves validate that the server belongs to the organization. Disabled servers can be saved but are skipped at runtime. Debug SSE adds `tool_call` and `tool_result` while preserving `started`, `delta`, `result`, and `error`. Agent chat responses and run-history items include `tool_calls` records matching the `agent_tool_calls` table. The 8-round limit returns `AGENT_TOOL_ROUND_LIMIT` / `agent-tool-round-limit-reached`.
+
 
 ## Usage and Audit
 

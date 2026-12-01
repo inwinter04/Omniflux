@@ -11,6 +11,7 @@ import {
   fetchUpsertAssetGrant
 } from '@/service/api';
 import { $t } from '@/locales';
+import { assetManagePermission, assetTypeName } from '../../modules/asset-permissions';
 import { usePermission } from '@/hooks/common/permission';
 
 const props = defineProps<{
@@ -24,7 +25,7 @@ const emit = defineEmits<{
 }>();
 // 只读角色也能查看授权范围(审计直达会打开本弹窗),但不提供保存与移除入口;后端同样要求 project_admin。
 const { has } = usePermission();
-const canManage = computed(() => (props.asset?.asset_type === 'agent' ? has('agent:manage') : has('prompt:manage')));
+const canManage = computed(() => has(assetManagePermission(props.asset?.asset_type)));
 
 const loading = ref(false);
 const saving = ref(false);
@@ -34,7 +35,7 @@ const departments = ref<Api.Management.Department[]>([]);
 const projects = ref<Api.Management.Project[]>([]);
 const isArchived = computed(() => props.asset?.status === 'archived');
 const isAgent = computed(() => props.asset?.asset_type === 'agent');
-const assetNoun = computed(() => (isAgent.value ? $t('business.agent') : $t('business.template-imbi')));
+const assetNoun = computed(() => assetTypeName(props.asset?.asset_type));
 
 const form = reactive({
   subject_type: 'project' as 'organization' | 'department' | 'project',
@@ -253,7 +254,9 @@ async function revoke(grantID: string) {
                 {{
                   isAgent
                     ? $t('business.chatWithAsset', { asset: assetNoun })
-                    : $t('business.generateAssetContent', { asset: assetNoun })
+                    : props.asset?.asset_type === 'prompt_template'
+                      ? $t('business.generateAssetContent', { asset: assetNoun })
+                      : $t('business.useAsset', { asset: assetNoun })
                 }}
               </NCheckbox>
             </NSpace>

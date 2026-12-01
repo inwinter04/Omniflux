@@ -286,6 +286,48 @@ export function fetchPurgeModelServiceResponseCache(id: string) {
   });
 }
 
+/** Get MCP servers of the current organization; credentials are never returned */
+export function fetchMCPServers() {
+  return request<Api.Management.MCPServer[]>({ url: '/mcp/servers' });
+}
+
+/** Create an MCP server */
+export function fetchCreateMCPServer(params: Api.Management.CreateMCPServerParams) {
+  return request<Api.Management.MCPServer>({ url: '/mcp/servers', method: 'post', data: params });
+}
+
+/** Get one MCP server; credentials are never returned */
+export function fetchMCPServer(id: string) {
+  return request<Api.Management.MCPServer>({ url: `/mcp/servers/${id}` });
+}
+
+/** Update an MCP server; omitted auth keeps existing credentials */
+export function fetchUpdateMCPServer(id: string, params: Api.Management.UpdateMCPServerParams) {
+  return request<Api.Management.MCPServer>({ url: `/mcp/servers/${id}`, method: 'patch', data: params });
+}
+
+/** Delete an MCP server */
+export function fetchDeleteMCPServer(id: string) {
+  return request({ url: `/mcp/servers/${id}`, method: 'delete' });
+}
+
+/** Check connectivity and list tools visible to this server */
+export function fetchCheckMCPServer(id: string) {
+  return request<Api.Management.CheckMCPServerResult>({
+    url: `/mcp/servers/${id}/check`,
+    method: 'post'
+  });
+}
+
+/** Enable or disable an MCP server */
+export function fetchUpdateMCPServerStatus(id: string, enabled: boolean) {
+  return request<Api.Management.MCPServer>({
+    url: `/mcp/servers/${id}`,
+    method: 'patch',
+    data: { enabled }
+  });
+}
+
 /** Get API keys of the current organization (no secret material) */
 export function fetchApiKeys() {
   return request<Api.Management.ApiKey[]>({ url: '/api-keys' });
@@ -570,7 +612,7 @@ export function fetchDashboard() {
 }
 
 /** List organization-scoped enterprise assets */
-export function fetchAssets(type?: 'prompt_template' | 'agent') {
+export function fetchAssets(type?: Api.Management.AssetType) {
   return request<Api.Management.Asset[]>({
     url: '/assets',
     params: type ? { type } : undefined
@@ -659,6 +701,23 @@ export function fetchUpsertAssetGrant(id: string, params: Api.Management.UpsertA
 
 export function fetchRevokeAssetGrant(id: string, grantId: string) {
   return request({ url: `/assets/${id}/grants/${grantId}`, method: 'delete' });
+}
+
+/** Replace only the secret fields present in the request */
+export function fetchUpdateAssetSecrets(id: string, params: Api.Management.UpdateAssetSecretsParams) {
+  return request<Api.Management.AssetSecretFields>({
+    url: `/assets/${id}/secrets`,
+    method: 'put',
+    data: params
+  });
+}
+
+/** Test a registered datasource by using its saved draft config and secrets */
+export function fetchTestAssetConnection(id: string) {
+  return request<Api.Management.AssetConnectionTestResult>({
+    url: `/assets/${id}/test-connection`,
+    method: 'post'
+  });
 }
 
 export function fetchRunPrompt(id: string, params: Api.Management.RunPromptParams) {
@@ -824,6 +883,8 @@ export function fetchAgentRuns(id: string) {
 interface StreamAgentCallbacks {
   onStarted: (value: { run_id: string; session_id: string; version: number }) => void;
   onDelta: (delta: string) => void;
+  onToolCall?: (event: Api.Management.AgentToolEvent) => void;
+  onToolResult?: (event: Api.Management.AgentToolEvent) => void;
   onResult: (result: Api.Management.AgentRun) => void;
   onError: (message: string) => void;
 }
@@ -865,6 +926,8 @@ export async function streamAgentChat(
     const payload = JSON.parse(dataLines.join('\n'));
     if (event === 'started') callbacks.onStarted(payload);
     if (event === 'delta') callbacks.onDelta(payload.delta);
+    if (event === 'tool_call') callbacks.onToolCall?.(payload);
+    if (event === 'tool_result') callbacks.onToolResult?.(payload);
     if (event === 'result') callbacks.onResult(payload);
     if (event === 'error') callbacks.onError(payload.error || $t('business.agent-run-failed'));
   };

@@ -99,6 +99,11 @@ gemini
 >
 > **Dual-Client Discovery & `auto_orchestrator`**: Ordinary model services expose only active concrete `upstream_model` IDs so CC Switch, Codex CLI, Claude Code, Dify, and Cherry Studio can discover and pick any authorized upstream model directly. Enable `expose_router = true` with an ASCII `router_model_id` (e.g. `omniflux/auto`) and an `auto_orchestrator` policy when callers want one self-routing model endpoint: `adaptive` mode routes short Q&A turns elastically to lower-cost tiers while locking prompt caches upward-only in long coding or multi-tool sessions.
 
+### Agent MCP tool calls
+
+After MCP servers are bound, `POST /v1/agents/{name}/chat/completions` exposes their effective tools to the model. When the model returns a tool call, Omniflux maps it to the MCP server, executes the tool, adds the result as a tool message, and continues generation for at most 8 tool rounds. Each call uses the server timeout; results above 32 KB are truncated and marked. Model-facing names use `<server>__<tool>` with a short digest when names collide. Disabled, unreachable, or toolless servers are skipped; if no bound server is available, the Agent behaves as though no tools are bound. Tool steps, sanitized failures, and `agent.tool_called` audit events are retained with the run and exposed as `tool_calls` in admin run records. The round limit returns 502 with data-plane `code=agent_tool_round_limit`, `reason=agent-tool-round-limit-reached`; the admin code is `AGENT_TOOL_ROUND_LIMIT`.
+
+
 ## Examples
 
 ### 1. Multimodal Vision via `/v1/responses`
