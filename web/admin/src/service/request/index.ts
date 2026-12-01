@@ -145,6 +145,11 @@ export const request = createFlatRequest(
         return;
       }
 
+      // 无本地标记的 /auth/me 只是路由守卫的 SSO 会话探测，失败时交回守卫跳转登录页。
+      if (requestURL === '/auth/me' && !getToken()) {
+        return;
+      }
+
       // the session is no longer valid: clear the local sign-in state and go back to the login page
       if (error.response?.status === 401) {
         const requestGeneration = (error.config as { sessionGeneration?: number } | undefined)?.sessionGeneration;

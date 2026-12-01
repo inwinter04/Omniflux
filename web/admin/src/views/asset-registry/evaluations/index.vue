@@ -54,7 +54,10 @@ const runs = ref<Api.Management.PromptRun[]>([]);
 const summary = ref<Api.Management.EvaluationSummary | null>(null);
 const runCosts = computed(() => {
   const totals = new Map<string, number>();
-  for (const run of runs.value) totals.set(run.cost_currency, (totals.get(run.cost_currency) ?? 0) + run.cost);
+  for (const run of runs.value) {
+    if (!run.cost_currency) continue;
+    totals.set(run.cost_currency, (totals.get(run.cost_currency) ?? 0) + run.cost);
+  }
   return Array.from(totals, ([currency, total]) => ({ currency, total }));
 });
 const form = ref({

@@ -19,10 +19,12 @@ export function currencyName(currency: string) {
 
 export function formatCurrency(value: number | string, currency = 'USD') {
   const amount = typeof value === 'string' ? Number(value) : value;
+  const normalizedCurrency = currency.trim();
   if (!Number.isFinite(amount)) return '-';
+  if (!normalizedCurrency) return '-';
   return new Intl.NumberFormat(getLocale(), {
     style: 'currency',
-    currency,
+    currency: normalizedCurrency,
     minimumFractionDigits: 2,
     maximumFractionDigits: 6
   }).format(amount);

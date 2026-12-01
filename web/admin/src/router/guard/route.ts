@@ -1,10 +1,14 @@
 import type { LocationQueryRaw, RouteLocationNormalized, RouteLocationRaw, Router } from 'vue-router';
 import type { RouteKey, RoutePath } from '@elegant-router/types';
 import { localStg } from '@/utils/storage';
+import { fetchGetUserInfo } from '@/service/api';
 import { useAuthStore } from '@/store/modules/auth';
 import { useRouteStore } from '@/store/modules/route';
 import { getRouteName } from '@/router/elegant/transform';
 import { canAccessRoute, hasAnyBusinessPermission } from '@/router/routes/permissions';
+
+/** SSO 整页跳转后没有本地登录标记，每次应用加载最多恢复探测一次 Cookie 会话。 */
+let hasProbedServerSession = false;
 
 /**
  * create route guard
@@ -69,6 +73,18 @@ export function createRouteGuard(router: Router) {
   });
 }
 
+/** 探测服务端 Cookie 会话；请求层对无本地标记的探测失败保持静默。 */
+async function restoreServerSessionOnce() {
+  if (hasProbedServerSession) return;
+
+  hasProbedServerSession = true;
+  const { data, error } = await fetchGetUserInfo();
+
+  if (!error && data) {
+    localStg.set('token', 'cookie');
+  }
+}
+
 /**
  * initialize route
  *
@@ -97,7 +113,13 @@ async function initRoute(to: RouteLocationNormalized): Promise<RouteLocationRaw 
     return location;
   }
 
-  const isLogin = Boolean(localStg.get('token'));
+  let isLogin = Boolean(localStg.get('token'));
+
+  // SAML/OIDC 回跳由服务端写入会话 Cookie；进入需要登录的路由时先恢复本地登录标记。
+  if (!isLogin && (to.name === 'not-found' || !to.meta.constant)) {
+    await restoreServerSessionOnce();
+    isLogin = Boolean(localStg.get('token'));
+  }
 
   if (!isLogin) {
     // if the user is not logged in and the route is a constant route but not the "not-found" route, then it is allowed to access.
