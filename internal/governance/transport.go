@@ -154,6 +154,50 @@ func ProviderProbeRequestForProtocol(provider, apiProtocol string, baseURL *stri
 	}
 }
 
+// ProviderProbeHTTPRequest describes a zero-token upstream probe request.
+type ProviderProbeHTTPRequest struct {
+	Method  string
+	URL     string
+	Headers map[string]string
+	Body    string
+}
+
+// IsVertexExpressAccount reports whether the account targets Vertex Express.
+// Express accepts an API key and does not expose the shared Vertex service-account engine.
+func IsVertexExpressAccount(provider, apiProtocol string, baseURL *string) bool {
+	effectiveProto := bifrostx.EffectiveProtocol(provider, apiProtocol)
+	if provider == "vertex" && effectiveProto == bifrostx.ProtocolGeminiNative {
+		return true
+	}
+	if baseURL == nil {
+		return false
+	}
+	base := strings.ToLower(strings.TrimSpace(*baseURL))
+	return strings.Contains(base, "aiplatform.googleapis.com") && strings.Contains(base, "/publishers/google")
+}
+
+// ProviderProbeHTTPRequestForProtocol builds the lightweight zero-token probe request
+// according to the provider account's effective upstream api_protocol and baseURL.
+func ProviderProbeHTTPRequestForProtocol(provider, apiProtocol string, baseURL *string, apiKey string) (ProviderProbeHTTPRequest, error) {
+	if IsVertexExpressAccount(provider, apiProtocol, baseURL) {
+		base := "https://aiplatform.googleapis.com/v1/publishers/google"
+		if baseURL != nil && strings.TrimSpace(*baseURL) != "" {
+			base = strings.TrimRight(strings.TrimSpace(*baseURL), "/")
+		}
+		return ProviderProbeHTTPRequest{
+			Method:  http.MethodPost,
+			URL:     base + "/models/gemini-3-flash-preview:countTokens",
+			Headers: map[string]string{"x-goog-api-key": apiKey, "Content-Type": "application/json"},
+			Body:    `{"contents":[{"role":"user","parts":[{"text":"ping"}]}]}`,
+		}, nil
+	}
+	url, headers, err := ProviderProbeRequestForProtocol(provider, apiProtocol, baseURL, apiKey)
+	if err != nil {
+		return ProviderProbeHTTPRequest{}, err
+	}
+	return ProviderProbeHTTPRequest{Method: http.MethodGet, URL: url, Headers: headers}, nil
+}
+
 // ProxyProbeOutcome represents the single-shot result of probing a target through a proxy.
 type ProxyProbeOutcome struct {
 	OK          bool

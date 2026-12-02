@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { h, onMounted, reactive, ref, computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useWindowSize } from '@vueuse/core';
 import {
   NButton,
   NDataTable,
@@ -46,6 +47,9 @@ const canManage = computed(() => has('model_service:manage'));
 
 const route = useRoute();
 const router = useRouter();
+const { width: windowWidth } = useWindowSize();
+// 抽屉宽度随视口收缩，1280px 以下不再把内容推出可视区。
+const drawerWidth = computed(() => Math.min(1160, Math.max(640, windowWidth.value - 48)));
 
 interface CandidateForm {
   provider_account_id: string | null;
@@ -774,7 +778,13 @@ onMounted(async () => {
       />
     </NCard>
 
-    <NModal v-model:show="showCreate" preset="card" :title="$t('business.create-model-service')" class="w-1340px">
+    <NModal
+      v-model:show="showCreate"
+      preset="card"
+      :title="$t('business.create-model-service')"
+      :style="{ width: 'min(1160px, calc(100vw - 32px))' }"
+      content-style="max-height: calc(88vh - 120px); overflow-y: auto;"
+    >
       <NForm ref="formRef" :model="formModel" :rules="createFormRules" label-placement="top">
         <NGrid :cols="24" :x-gap="16">
           <NFormItemGi :span="12" :label="$t('business.service-name')" path="name">
@@ -833,7 +843,7 @@ onMounted(async () => {
     </NModal>
 
     <ModelServiceGrantsModal v-model:show="grantsVisible" :service="activeService" />
-    <NDrawer v-model:show="showEdit" :width="1340" placement="right">
+    <NDrawer v-model:show="showEdit" :width="drawerWidth" placement="right">
       <NDrawerContent :title="$t('business.edit-model-service')" closable>
         <NTabs v-model:value="editTab" type="line" animated>
           <NTabPane name="candidates" :tab="$t('business.candidate-models')">

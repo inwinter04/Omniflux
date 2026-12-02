@@ -655,7 +655,7 @@ func EvaluateRoute(cands []candidate, policy routePolicy, reqCtx RouteContext, s
 	for i, c := range chain {
 		chainIDs[i] = c.ID
 		if ev := evalByID[c.ID]; ev != nil {
-			ev.Selected = true
+			ev.Selected = i == 0
 			ev.Rank = i + 1
 		}
 	}

@@ -246,7 +246,9 @@ function handleMoreAction(row: Api.Management.RoutePolicy, key: string) {
       title: $t('common.tip'),
       content:
         nextStatus === 'disabled'
-          ? $t('business.route-policy-disable-confirm')
+          ? (row.bound_services?.length ?? 0) > 0
+            ? $t('business.route-policy-disable-confirm')
+            : $t('business.ui.routePolicyNoReferenceDisableConfirm')
           : $t('business.route-policy-enable-confirm'),
       positiveText: $t('common.confirm'),
       negativeText: $t('common.cancel'),

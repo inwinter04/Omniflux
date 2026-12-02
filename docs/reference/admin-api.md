@@ -38,6 +38,7 @@
 | `GET /api/v1/organizations` | 组织列表(平台管理员可见全部,其余仅当前组织) |
 | `POST /api/v1/organizations` | 创建组织(仅平台管理员) |
 | `PATCH /api/v1/organizations/{id}` | 修改组织名称(slug 创建后不可变更) |
+| `DELETE /api/v1/organizations/{id}` | 删除组织(仅平台管理员;当前组织和仍有业务资源的组织不可删除) |
 
 ### 部门
 

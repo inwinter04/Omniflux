@@ -239,7 +239,7 @@ func (s *responseCacheState) lookup(w http.ResponseWriter, r *http.Request) (res
 	if hit {
 		setResponseCacheHeader(w, "HIT")
 	} else {
-		setResponseCacheHeader(w, "BYPASS")
+		setResponseCacheHeader(w, "MISS")
 	}
 	return entry, hit, true
 }

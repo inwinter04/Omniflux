@@ -116,6 +116,7 @@ const overviewColumns = computed<DataTableColumns<Api.Management.EvaluationSetOv
     title: $t('business.actions'),
     key: 'actions',
     width: 165,
+    fixed: 'right',
     render: row =>
       h(
         NSpace,
@@ -215,6 +216,7 @@ const caseColumns = computed<DataTableColumns<CaseDraft>>(() => [
     title: '',
     key: 'actions',
     width: 65,
+    fixed: 'right',
     render: row =>
       h(
         NButton,
@@ -314,6 +316,7 @@ const serviceScoreColumns = computed<DataTableColumns<Api.Management.ModelServic
           title: $t('business.actions'),
           key: 'actions',
           width: 165,
+          fixed: 'right' as const,
           render: (row: Api.Management.ModelServiceScore) =>
             row.average_score === null
               ? null

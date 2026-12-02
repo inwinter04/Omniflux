@@ -1,15 +1,18 @@
 package dataplane
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/tidwall/sjson"
 )
 
 const maxFileUploadBodyBytes = 64 * 1024 * 1024
@@ -59,11 +62,54 @@ func optionalQuery(r *http.Request, name string) *string {
 
 // finishFileBatch sends the normalized upstream object without ExtraFields and records zero usage.
 func finishFileBatch(d Deps, w http.ResponseWriter, r *http.Request, served candidate, requestID uuid.UUID, attempts []AttemptRecord, totalMS int, body any) {
-	writeJSON(w, http.StatusOK, body)
+	if !writeFileBatchBody(w, r, body) {
+		return
+	}
 	d.finalizeUnaryUsage(r, requestID, served, protocolForPath(r.URL.Path), usageSnapshot{}, 0, totalMS, attempts)
 }
 
+// writeFileBatchBody removes the Bifrost-only ExtraFields object before exposing the OpenAI contract.
+func writeFileBatchBody(w http.ResponseWriter, r *http.Request, body any) bool {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		writeProtocolError(w, r, http.StatusInternalServerError, "internal_error", "Failed to serialize response.",
+			apiErrorOptions{Reason: "internal_error", RequestID: requestIDFromContext(r.Context()).String()})
+		return false
+	}
+	payload, err = sjson.DeleteBytes(payload, "extra_fields")
+	if err != nil {
+		writeProtocolError(w, r, http.StatusInternalServerError, "internal_error", "Failed to normalize response.",
+			apiErrorOptions{Reason: "internal_error", RequestID: requestIDFromContext(r.Context()).String()})
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(payload)
+	return true
+}
+
 func writeBinary(d Deps, w http.ResponseWriter, r *http.Request, served candidate, requestID uuid.UUID, attempts []AttemptRecord, totalMS int, content []byte, contentType string) {
+	if isHTMLFileContent(contentType, content) {
+		htmlErr := &schemas.BifrostError{
+			StatusCode: intPtr(http.StatusBadGateway),
+			Type:       stringPtr("upstream_error"),
+			Error: &schemas.ErrorField{
+				Code:    stringPtr("unsupported_operation"),
+				Message: "Upstream provider returned an HTML page instead of file content.",
+			},
+		}
+		start := time.Now().Add(-time.Duration(totalMS) * time.Millisecond)
+		d.recordChainFailureWithProtocol(r.Context(), nil, requestID, routeChain{served}, attempts, htmlErr,
+			start, nil, usageSnapshot{}, protocolForPath(r.URL.Path))
+		writeProtocolError(w, r, http.StatusBadGateway, "unsupported_operation",
+			"Upstream provider returned an HTML page instead of file content.",
+			apiErrorOptions{
+				Type:      "upstream_error",
+				Reason:    "upstream_file_content_unsupported",
+				RequestID: requestIDFromContext(r.Context()).String(),
+			})
+		return
+	}
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
@@ -74,7 +120,18 @@ func writeBinary(d Deps, w http.ResponseWriter, r *http.Request, served candidat
 	d.finalizeUnaryUsage(r, requestID, served, protocolForPath(r.URL.Path), usageSnapshot{}, 0, totalMS, attempts)
 }
 
-// UploadFile handles POST /v1/files; model is Omniflux's routing extension.
+func isHTMLFileContent(contentType string, content []byte) bool {
+	if strings.Contains(strings.ToLower(contentType), "text/html") {
+		return true
+	}
+	trimmed := bytes.TrimLeft(content, " \t\r\n\uFEFF")
+	prefix := trimmed
+	if len(prefix) > 64 {
+		prefix = prefix[:64]
+	}
+	lower := strings.ToLower(string(prefix))
+	return strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html")
+} // UploadFile handles POST /v1/files; model is Omniflux's routing extension.
 func (d Deps) UploadFile(w http.ResponseWriter, r *http.Request) {
 	keyCtx, ok := keyFromContext(r.Context())
 	if !ok {
@@ -124,7 +181,7 @@ func (d Deps) UploadFile(w http.ResponseWriter, r *http.Request) {
 	})
 	if bifrostErr != nil || result == nil {
 		if bifrostErr != nil {
-			writeBifrostError(w, bifrostErr)
+			writeEndpointBifrostError(w, r, bifrostErr)
 		}
 		return
 	}
@@ -211,7 +268,7 @@ func executeFileOperation[T any](d Deps, w http.ResponseWriter, r *http.Request,
 	}, call)
 	if bifrostErr != nil || result == nil {
 		if bifrostErr != nil {
-			writeBifrostError(w, bifrostErr)
+			writeEndpointBifrostError(w, r, bifrostErr)
 		}
 		return
 	}
@@ -285,7 +342,7 @@ func (d Deps) CreateBatch(w http.ResponseWriter, r *http.Request) {
 	})
 	if bifrostErr != nil || result == nil {
 		if bifrostErr != nil {
-			writeBifrostError(w, bifrostErr)
+			writeEndpointBifrostError(w, r, bifrostErr)
 		}
 		return
 	}
@@ -367,7 +424,7 @@ func (d Deps) BatchResults(w http.ResponseWriter, r *http.Request) {
 		return resp, usageSnapshot{}, err
 	})
 	if bifrostErr != nil {
-		writeBifrostError(w, bifrostErr)
+		writeEndpointBifrostError(w, r, bifrostErr)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -411,7 +468,7 @@ func executeBatchOperation[T any](d Deps, w http.ResponseWriter, r *http.Request
 					return
 				}
 			}
-			writeBifrostError(w, bifrostErr)
+			writeEndpointBifrostError(w, r, bifrostErr)
 		}
 		return
 	}

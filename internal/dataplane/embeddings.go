@@ -304,7 +304,7 @@ items:
 			apiError(w, http.StatusServiceUnavailable, "circuit_breaker_saturated", "All upstream embedding candidates are circuit-breaker saturated.", apiErrorOptions{Reason: "circuit_breaker_saturated"})
 			return
 		}
-		writeBifrostError(w, lastErr)
+		writeEndpointBifrostError(w, r, lastErr)
 		return
 	}
 

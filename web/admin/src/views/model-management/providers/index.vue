@@ -60,6 +60,7 @@ import {
   fetchUpdateProviderHealthSettings
 } from '@/service/api';
 import { $t } from '@/locales';
+import { translateBackendError } from '@/service/request/backend-error';
 import { usePermission } from '@/hooks/common/permission';
 
 defineOptions({ name: 'ModelManagementProviders' });
@@ -249,7 +250,7 @@ const officialProviderProtocols: Record<string, string[]> = {
   gemini: ['gemini_native'],
   azure_openai: ['azure_openai'],
   bedrock: ['bedrock'],
-  vertex: ['vertex'],
+  vertex: ['gemini_native', 'vertex'],
   openai_compatible: ['openai_chat', 'openai_responses', 'anthropic_messages', 'gemini_native']
 };
 
@@ -395,7 +396,15 @@ const columns = computed<DataTableColumns<Api.Management.ProviderAccount>>(() =>
     title: $t('business.protocol'),
     key: 'api_protocol',
     width: 160,
-    render: row => h(NTag, { size: 'small', type: 'info', bordered: false }, { default: () => apiProtocolText(row.api_protocol) })
+    render: row => {
+      const protocolTag = () =>
+        h(NTag, { size: 'small', type: 'info', bordered: false }, { default: () => apiProtocolText(row.api_protocol) });
+      if (row.provider !== 'openai_compatible') return protocolTag();
+      return h(NTooltip, null, {
+        trigger: () => protocolTag(),
+        default: () => $t('business.ui.providerProtocolCatalogTooltip')
+      });
+    }
   },
   {
     title: $t('business.status-health'),
@@ -842,6 +851,7 @@ async function handleSaveHealthSettings() {
 }
 
 const showModels = ref(false);
+const modelError = ref('');
 const modelLoading = ref(false);
 const modelRows = ref<Api.Management.ProviderModel[]>([]);
 const modelPricingKind = ref<Api.Management.ProviderModelsResponse['pricing_kind']>('unknown');
@@ -880,11 +890,29 @@ const modelColumns = computed<DataTableColumns<Api.Management.ProviderModel>>(()
   }
 ]);
 
+/** 供应商模型接口的错误可能来自后端结构或网络层;读取时保留可展示文本。 */
+function providerModelsErrorMessage(error: unknown) {
+  const axiosError = error as {
+    response?: {
+      status?: number;
+      data?: { reason?: string; params?: Record<string, unknown>; detail?: string };
+    };
+  };
+  const backend = axiosError.response?.data;
+  if (backend?.reason === 'upstream-did-not-return-a-model' && backend.params?.status_code !== undefined) {
+    return $t('backendError.upstream-did-not-return-a-model-http', { status_code: backend.params.status_code });
+  }
+  if (backend?.reason) return translateBackendError(backend.reason, backend.params, backend.detail);
+  if (axiosError.response?.status) return `${$t('backendError.requestFailed')} (HTTP ${axiosError.response.status})`;
+  return $t('backendError.requestFailed');
+}
+
 async function openModels(row: Pick<Api.Management.ProviderAccount, 'id' | 'name' | 'provider'>) {
   const generation = ++modelRequestGeneration;
   showModels.value = true;
   modelLoading.value = true;
   modelRows.value = [];
+  modelError.value = '';
   selectedModelKeys.value = [];
   modelAccountID.value = row.id;
   modelPricingKind.value = findVendor(row.provider)?.pricing_kind ?? 'unknown';
@@ -896,6 +924,8 @@ async function openModels(row: Pick<Api.Management.ProviderAccount, 'id' | 'name
       modelRows.value = data.models;
       modelPricingKind.value = data.pricing_kind;
       modelQuotaSupport.value = data.quota_support;
+    } else if (generation === modelRequestGeneration) {
+      modelError.value = providerModelsErrorMessage(error);
     }
   } finally {
     if (generation === modelRequestGeneration) modelLoading.value = false;
@@ -1269,7 +1299,13 @@ onUnmounted(() => {
       />
     </NCard>
 
-    <NModal v-model:show="showCreate" preset="card" :title="$t('business.create-provider-account')" class="w-640px">
+        <NModal
+      v-model:show="showCreate"
+      preset="card"
+      :title="$t('business.create-provider-account')"
+      :style="{ width: 'min(640px, calc(100vw - 32px))' }"
+      content-style="max-height: calc(88vh - 120px); overflow-y: auto;"
+    >
       <NForm ref="formRef" :model="formModel" :rules="formRules" label-placement="top">
         <NFormItem :label="$t('business.provider')" path="provider">
           <NSelect
@@ -1342,7 +1378,13 @@ onUnmounted(() => {
       </template>
     </NModal>
 
-    <NModal v-model:show="showEdit" preset="card" :title="$t('business.edit-provider-account')" class="w-600px">
+        <NModal
+      v-model:show="showEdit"
+      preset="card"
+      :title="$t('business.edit-provider-account')"
+      :style="{ width: 'min(600px, calc(100vw - 32px))' }"
+      content-style="max-height: calc(88vh - 120px); overflow-y: auto;"
+    >
       <NForm ref="editFormRef" :model="editModel" :rules="editRules" label-placement="top">
         <NFormItem :label="$t('business.provider')">
           <NSpace align="center" :size="8">
@@ -1395,6 +1437,7 @@ onUnmounted(() => {
 
     <NModal v-model:show="showModels" preset="card" :title="modelTitle" class="w-720px">
       <NAlert type="info" :bordered="false" class="mb-12px">{{ $t('business.the-model-list-comes-from') }}</NAlert>
+      <NAlert v-if="modelError" type="error" :bordered="false" class="mb-12px">{{ modelError }}</NAlert>
       <NAlert v-if="modelPricingKind === 'plan'" type="warning" :bordered="false" class="mb-12px">
         {{ $t('business.plan-model-pricing-hint') }}
       </NAlert>

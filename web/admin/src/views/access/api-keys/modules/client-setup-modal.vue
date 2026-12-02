@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import {
+  NAlert,
   NButton,
   NCode,
   NForm,
@@ -10,6 +11,7 @@ import {
   NModal,
   NSelect,
   NSpace,
+  NSwitch,
   NTag,
   NText
 } from 'naive-ui';
@@ -50,6 +52,7 @@ const selectedModel = ref<string>('');
 const configuredGatewayURL = ref<string>('');
 const isGatewayConfigured = ref(false);
 const manualApiKey = ref<string>('');
+const excludeApiKeyFromCCSwitchLink = ref(false);
 const activeTab = ref<ClientTab>('codex');
 const copiedKey = ref<string>('');
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -227,7 +230,7 @@ function buildCCSwitchLink(app: CCSwitchApp): string {
   if (model) {
     params.set('model', model);
   }
-  if (providedApiKey.value) {
+  if (providedApiKey.value && !excludeApiKeyFromCCSwitchLink.value) {
     params.set('apiKey', providedApiKey.value);
   }
   return `ccswitch://v1/import?${params.toString()}`;
@@ -264,6 +267,7 @@ watch(
   async visible => {
     if (!visible) {
       manualApiKey.value = '';
+      excludeApiKeyFromCCSwitchLink.value = false;
       clearCopyState();
       return;
     }
@@ -601,6 +605,24 @@ async function copySnippet(id: string, text: string) {
           {{ $t('business.quick-connect-ccswitch-import') }}
         </NButton>
       </NSpace>
+    </div>
+
+    <NAlert v-if="hasUsableKey" type="warning" :bordered="false" class="mb-12px">
+      {{ $t('business.ui.ccSwitchKeyWarning') }}
+    </NAlert>
+
+    <div
+      v-if="hasUsableKey"
+      class="mb-14px flex flex-wrap items-center justify-between gap-8px rounded-8px border border-gray-200/90 bg-gray-50 px-12px py-8px dark:border-gray-700/70 dark:bg-gray-800/40"
+    >
+      <NText depth="3" class="text-12px">
+        {{ $t('business.ui.ccSwitchSafeTemplate') }}
+      </NText>
+      <NSwitch
+        v-model:value="excludeApiKeyFromCCSwitchLink"
+        size="small"
+        :aria-label="$t('business.ui.ccSwitchSafeTemplate')"
+      />
     </div>
 
     <div class="mb-8px flex items-center gap-6px text-12px font-600 text-gray-500 dark:text-gray-400">

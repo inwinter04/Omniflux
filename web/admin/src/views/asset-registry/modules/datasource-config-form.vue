@@ -136,6 +136,7 @@ function changeType(value: Api.Management.DataSourceSpec['type']) {
       <NSwitch
         :value="spec.query_policy.allow_select_only"
         :disabled="disabled"
+        :aria-label="$t('business.ui.datasourceAllowSelectOnlyAria')"
         @update:value="value => updateSpec({ query_policy: { ...spec.query_policy, allow_select_only: value } })"
       />
     </NFormItemGi>

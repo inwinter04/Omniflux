@@ -99,7 +99,7 @@ func (d Deps) ImageGeneration(w http.ResponseWriter, r *http.Request) {
 	})
 	if bifrostErr != nil || result == nil {
 		if bifrostErr != nil {
-			writeBifrostError(w, bifrostErr)
+			writeEndpointBifrostError(w, r, bifrostErr)
 		}
 		return
 	}

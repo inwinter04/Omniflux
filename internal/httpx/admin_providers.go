@@ -72,7 +72,12 @@ type createProviderAccountRequest struct {
 	APIKey          string  `json:"api_key"`
 }
 
-func sharesEngineProviderConfig(provider string) bool {
+// sharesEngineProviderConfig 只限制实际共用 Bifrost provider 配置的账号;
+// Vertex Express 使用 Gemini Native 协议后按账号拆分独立 custom provider。
+func sharesEngineProviderConfig(provider, apiProtocol string) bool {
+	if provider == "vertex" && bifrostx.EffectiveProtocol(provider, apiProtocol) == bifrostx.ProtocolGeminiNative {
+		return false
+	}
 	return provider == "azure_openai" || provider == "vertex" || provider == "bedrock"
 }
 
@@ -811,7 +816,7 @@ func (d ServerDeps) CreateProviderAccount(w http.ResponseWriter, r *http.Request
 		adminError(w, http.StatusBadRequest, "PROVIDER_KEY_REQUIRED", "enter-an-api-key", nil)
 		return
 	}
-	if sharesEngineProviderConfig(body.Provider) && body.BaseURL != nil && *body.BaseURL != "" {
+	if sharesEngineProviderConfig(body.Provider, body.APIProtocol) && body.BaseURL != nil && *body.BaseURL != "" {
 		var count int
 		if err := d.Pool.QueryRow(r.Context(), `
 			SELECT count(*) FROM provider_accounts
@@ -1010,7 +1015,7 @@ func (d ServerDeps) UpdateProviderAccount(w http.ResponseWriter, r *http.Request
 		adminError(w, http.StatusBadRequest, "PROVIDER_PROTOCOL_UNSUPPORTED", "provider-protocol-unsupported", nil)
 		return
 	}
-	if sharesEngineProviderConfig(provider) && body.BaseURL != nil && *body.BaseURL != "" {
+	if sharesEngineProviderConfig(provider, newProtocol) && body.BaseURL != nil && *body.BaseURL != "" {
 		var count int
 		if err := d.Pool.QueryRow(r.Context(), `
 			SELECT count(*) FROM provider_accounts

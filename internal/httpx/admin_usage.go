@@ -823,9 +823,10 @@ func (d ServerDeps) UsageRecordsExport(w http.ResponseWriter, r *http.Request) {
 		SELECT u.request_id, u.created_at, COALESCE(p.name, ''), COALESCE(a.name, ''), COALESCE(k.name, ''), m.name,
 		       COALESCE(u.route_policy_id::text, ''), u.state, COALESCE(u.status_code::text, ''),
 		       COALESCE(u.provider, ''), COALESCE(u.upstream_model, ''),
-		       u.input_tokens, u.output_tokens, u.cached_tokens, u.cache_creation_tokens, u.reasoning_tokens,
+		       u.input_tokens::text, u.output_tokens::text, u.cached_tokens::text,
+		       u.cache_creation_tokens::text, u.reasoning_tokens::text,
 		       COALESCE(u.first_token_ms::text, ''), COALESCE(u.total_ms::text, ''),
-		       u.cost::text, u.cost_currency, u.source, u.protocol, u.cache_hit,
+		       u.cost::text, u.cost_currency, u.source, u.protocol, u.cache_hit::text,
 	       COALESCE(u.error_type, ''), COALESCE(u.error_message, '')
 		FROM reporting_usage_records u
 		LEFT JOIN projects p ON p.id = u.project_id

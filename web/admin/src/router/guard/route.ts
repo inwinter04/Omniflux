@@ -62,7 +62,13 @@ export function createRouteGuard(router: Router) {
 
     // if the user is logged in but does not have authorization, then switch to the 403 page
     if (!hasAuth) {
-      if (to.redirectedFrom?.name === 'root' && routeStore.routeHome && routeStore.routeHome !== to.name) {
+      // 登录后可能直接进入 /home；只要有其他业务权限，就先落到 routeHome，而不是展示 403。
+      if (
+        (to.name === 'home' || to.redirectedFrom?.name === 'root') &&
+        hasBusiness &&
+        routeStore.routeHome &&
+        routeStore.routeHome !== to.name
+      ) {
         return { name: routeStore.routeHome, replace: true };
       }
       return { name: noAuthorizationRoute };

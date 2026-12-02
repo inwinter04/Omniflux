@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
+import { useWindowSize } from '@vueuse/core';
 import { fetchAssetDetail, fetchModelServices, fetchUpdateAsset } from '@/service/api';
 import { $t } from '@/locales';
 import { usePermission } from '@/hooks/common/permission';
 
 const { has } = usePermission();
+const { width: windowWidth } = useWindowSize();
+// 抽屉按视口收缩，窄屏下不从左缘裁切。
+const drawerWidth = computed(() => Math.min(1080, Math.max(640, windowWidth.value - 48)));
 import JsonEditor from './json-editor.vue';
 import { schemaFromExample } from './json-schema';
 import TemplateCodeEditor from './template-code-editor.vue';
@@ -197,7 +201,7 @@ function discardAndClose() {
 <template>
   <NDrawer
     :show="props.show"
-    :width="1200"
+    :width="drawerWidth"
     placement="right"
     :mask-closable="false"
     @update:show="

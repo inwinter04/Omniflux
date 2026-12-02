@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -262,7 +264,7 @@ func (m *Manager) probeAccountWithSettings(ctx context.Context, organizationID, 
 	}
 
 	now := time.Now()
-	testURL, headers, probeReqErr := ProviderProbeRequestForProtocol(provider, apiProtocol, baseURL, apiKey)
+	probe, probeReqErr := ProviderProbeHTTPRequestForProtocol(provider, apiProtocol, baseURL, apiKey)
 	if probeReqErr != nil {
 		if err := m.persistUnsupportedAccountState(ctx, accountID, now); err != nil {
 			return AccountProbeResult{}, err
@@ -297,11 +299,15 @@ func (m *Manager) probeAccountWithSettings(ctx context.Context, organizationID, 
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, testURL, nil)
+	var body io.Reader
+	if probe.Body != "" {
+		body = strings.NewReader(probe.Body)
+	}
+	req, err := http.NewRequestWithContext(reqCtx, probe.Method, probe.URL, body)
 	if err != nil {
 		return AccountProbeResult{}, err
 	}
-	for k, v := range headers {
+	for k, v := range probe.Headers {
 		req.Header.Set(k, v)
 	}
 

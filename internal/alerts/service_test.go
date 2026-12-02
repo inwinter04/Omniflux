@@ -821,11 +821,11 @@ func TestSendTestChannelAuditsAndValidatesTarget(t *testing.T) {
 	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action='alert.channel_tested' AND result='success'`).Scan(&auditCount); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM alert_outbox`).Scan(&resultCount); err != nil {
+	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM alert_outbox WHERE event_type='alert.test' AND state='sent' AND attempts=1 AND sent_at IS NOT NULL`).Scan(&resultCount); err != nil {
 		t.Fatal(err)
 	}
-	if auditCount != 1 || resultCount != 0 {
-		t.Fatalf("test audit=%d outbox=%d", auditCount, resultCount)
+	if auditCount != 1 || resultCount != 1 {
+		t.Fatalf("test audit=%d delivery=%d", auditCount, resultCount)
 	}
 
 	invalidID := uuid.New()

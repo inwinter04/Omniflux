@@ -62,8 +62,8 @@
         <NFormItem :label="$t('business.samlScim.auto-provision')">
           <NSwitch v-model:value="form.auto_provision" />
         </NFormItem>
-        <NFormItem :label="$t('business.samlScim.enable')">
-          <NSwitch v-model:value="form.enabled" />
+        <NFormItem :label="$t('business.ui.samlEnableLoginEntry')">
+          <NSwitch v-model:value="form.enabled" :aria-label="$t('business.ui.samlEnableLoginEntry')" />
         </NFormItem>
 
         <template v-if="editingID">

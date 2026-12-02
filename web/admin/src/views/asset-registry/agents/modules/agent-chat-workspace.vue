@@ -461,12 +461,12 @@ function formatChatTime(value: string) {
         <NGi span="3">
           <NCard size="small">
             <NTabs v-model:value="activeTab" type="line">
-              <NTabPane name="chat" :tab="$t('business.chat')">
+              <NTabPane name="chat" :tab="$t('business.chat')" class="h-[calc(100vh-190px)] min-h-460px flex flex-col overflow-hidden">
                 <NCard
                   v-if="hasVariableForm"
                   size="small"
                   :title="$t('business.session-variables')"
-                  class="mb-12px"
+                  class="mb-12px shrink-0"
                   embedded
                 >
                   <NForm label-placement="top" size="small">
@@ -488,6 +488,7 @@ function formatChatTime(value: string) {
                           <NSwitch
                             v-else-if="variable.type === 'boolean'"
                             :value="Boolean(variables[variable.name])"
+                            :aria-label="variable.name"
                             @update:value="value => (variables[variable.name] = value)"
                           />
                           <NInput
@@ -509,7 +510,7 @@ function formatChatTime(value: string) {
                     {{ variableError }}
                   </NAlert>
                 </NCard>
-                <NSpace v-if="currentSession" align="center" class="mb-12px">
+                <NSpace v-if="currentSession" align="center" class="mb-12px shrink-0">
                   <NTag size="small" type="info" :bordered="false">
                     {{ $t('business.version') }} {{ currentSession.version }}
                   </NTag>
@@ -517,7 +518,7 @@ function formatChatTime(value: string) {
                 </NSpace>
                 <NScrollbar
                   ref="messageScroller"
-                  :class="hasVariableForm ? 'h-[calc(100vh-600px)] min-h-160px' : 'h-[calc(100vh-480px)] min-h-220px'"
+                  class="min-h-0 flex-1 overflow-y-auto"
                 >
                   <NSpin :show="sessionLoading">
                     <div v-if="messages.length" class="py-4px">
@@ -598,7 +599,7 @@ function formatChatTime(value: string) {
                     </NEmpty>
                   </NSpin>
                 </NScrollbar>
-                <NCard size="small" embedded class="sticky bottom-0 z-10 mt-12px">
+                <NCard size="small" embedded class="mt-12px shrink-0">
                   <NInput
                     v-model:value="input"
                     type="textarea"

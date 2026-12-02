@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, h, onMounted, reactive, ref } from 'vue';
 import { useRoute } from 'vue-router';
-import { NButton } from 'naive-ui';
+import { NButton, NPopconfirm, NSpace } from 'naive-ui';
 import type { DataTableColumns, FormInst, FormRules } from 'naive-ui';
 import { formatTime } from '@/utils/admin-status';
-import { fetchCreateOrganization, fetchOrganizations, fetchUpdateOrganization } from '@/service/api';
+import { fetchCreateOrganization, fetchDeleteOrganization, fetchOrganizations, fetchUpdateOrganization } from '@/service/api';
 import { $t } from '@/locales';
 import { usePermission } from '@/hooks/common/permission';
 
@@ -64,20 +64,42 @@ const columns = computed<DataTableColumns<Api.Management.Organization>>(() => [
   {
     title: $t('business.actions'),
     key: 'actions',
-    width: 120,
+    width: 175,
     render(row) {
       if (!canManage.value) return '';
-      if (!isPlatformAdmin.value && row.id !== currentOrgId()) return '';
-      return h(
-        NButton,
-        {
-          size: 'small',
-          quaternary: true,
-          type: 'primary',
-          onClick: () => openEdit(row)
-        },
-        { default: () => $t('business.edit') }
-      );
+      const canEdit = !isPlatformAdmin.value || row.id !== currentOrgId();
+      const canDelete = isPlatformAdmin.value && row.id !== currentOrgId();
+      return h(NSpace, { size: 4 }, {
+        default: () => [
+          canEdit
+            ? h(
+                NButton,
+                {
+                  size: 'small',
+                  quaternary: true,
+                  type: 'primary',
+                  onClick: () => openEdit(row)
+                },
+                { default: () => $t('business.edit') }
+              )
+            : null,
+          canDelete
+            ? h(
+                NPopconfirm,
+                { onPositiveClick: () => handleDelete(row.id) },
+                {
+                  trigger: () =>
+                    h(
+                      NButton,
+                      { size: 'small', quaternary: true, type: 'error' },
+                      { default: () => $t('business.ui.deleteOrganization') }
+                    ),
+                  default: () => $t('business.ui.deleteOrganizationConfirm')
+                }
+              )
+            : null
+        ]
+      });
     }
   }
 ]);
@@ -127,6 +149,14 @@ async function handleCreate() {
     }
   } finally {
     submitting.value = false;
+  }
+}
+
+async function handleDelete(id: string) {
+  const { error } = await fetchDeleteOrganization(id);
+  if (!error) {
+    window.$message?.success($t('business.ui.deleteOrganizationSuccess'));
+    await loadData();
   }
 }
 

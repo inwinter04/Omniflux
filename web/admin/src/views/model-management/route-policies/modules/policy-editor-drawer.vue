@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
+import { NText } from 'naive-ui';
 import type { FormInst, FormRules, SelectGroupOption, SelectOption } from 'naive-ui';
 import { fetchCreateRoutePolicy, fetchUpdateRoutePolicy } from '@/service/api';
 import { $t } from '@/locales';
@@ -452,7 +453,12 @@ async function handleSave() {
               <NCard v-for="(rule, idx) in draft.rules" :key="rule.id" size="small">
                 <template #header>
                   <NSpace align="center">
-                    <NSwitch v-model:value="rule.enabled" size="small" />
+                    <NSwitch
+                      v-model:value="rule.enabled"
+                      size="small"
+                      :aria-label="$t('business.ui.conditionalRuleEnabledAria', { name: rule.name })"
+                    />
+                    <NText depth="3" class="text-12px">{{ rule.enabled ? $t('business.enabled') : $t('business.disabled') }}</NText>
                     <NInput v-model:value="rule.name" size="small" class="w-220px" :placeholder="$t('business.rule-name')" />
                     <NInputNumber v-model:value="rule.priority" size="small" :min="1" class="w-100px" />
                   </NSpace>
@@ -568,10 +574,20 @@ async function handleSave() {
                 <NSwitch v-model:value="draft.retry_policy.retry_429" />
               </NFormItemGi>
               <NFormItemGi :label="$t('business.retry-5xx')" :show-feedback="false">
-                <NSwitch v-model:value="draft.retry_policy.retry_5xx" />
+                <div class="w-full">
+                  <NSwitch v-model:value="draft.retry_policy.retry_5xx" />
+                  <NText depth="3" class="mt-4px block text-12px">
+                    {{ $t('business.ui.retry5xxHint') }}
+                  </NText>
+                </div>
               </NFormItemGi>
               <NFormItemGi :label="$t('business.retry-timeout')" :show-feedback="false">
-                <NSwitch v-model:value="draft.retry_policy.retry_timeout" />
+                <div class="w-full">
+                  <NSwitch v-model:value="draft.retry_policy.retry_timeout" />
+                  <NText depth="3" class="mt-4px block text-12px">
+                    {{ $t('business.ui.retryTimeoutHint') }}
+                  </NText>
+                </div>
               </NFormItemGi>
               <NFormItemGi :label="$t('business.fallback-on-rate-limit')" :show-feedback="false">
                 <NSwitch v-model:value="draft.retry_policy.fallback_on_rate_limit" />

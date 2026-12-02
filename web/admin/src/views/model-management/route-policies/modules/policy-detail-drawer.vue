@@ -128,7 +128,13 @@ const { domRef: errorRef, updateOptions: updateErrorChart } = useEcharts(() => (
   ] as BarSeriesOption[]
 }));
 
+/** 只在抽屉和目标 Tab 的图表 DOM 就绪后更新，避免切 Tab 时访问已卸载的 canvas 容器。 */
+function isChartDomReady(dom: HTMLElement | null, tab: 'overview' | 'metrics') {
+  return Boolean(props.show && activeTab.value === tab && dom?.isConnected);
+}
+
 function renderOverviewChart() {
+  if (!isChartDomReady(pieRef.value, 'overview')) return;
   const rows = overview.value?.by_model ?? [];
   updatePie(opts => {
     opts.series[0].data = rows.map(item => ({
@@ -140,6 +146,7 @@ function renderOverviewChart() {
 }
 
 function renderMetricsCharts() {
+  if (!isChartDomReady(trendRef.value, 'metrics') || !errorRef.value?.isConnected) return;
   const pts = metrics.value?.series ?? [];
   const reqName = $t('business.requests');
   const fbName = $t('business.fallback-requests');
@@ -250,6 +257,8 @@ watch(
 
 watch(activeTab, async tab => {
   if (!props.show || !props.policy) return;
+  await nextTick();
+  if (tab !== activeTab.value) return;
   if (tab === 'overview') {
     await loadOverview();
   } else if (tab === 'metrics') {

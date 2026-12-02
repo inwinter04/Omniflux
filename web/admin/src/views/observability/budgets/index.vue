@@ -505,7 +505,13 @@ onMounted(async () => {
       />
     </NCard>
 
-    <NModal v-model:show="showCreate" preset="card" :title="$t('business.create-budget')" class="w-560px">
+    <NModal
+      v-model:show="showCreate"
+      preset="card"
+      :title="$t('business.create-budget')"
+      :style="{ width: 'min(560px, calc(100vw - 32px))' }"
+      content-style="max-height: calc(88vh - 120px); overflow-y: auto;"
+    >
       <NForm ref="formRef" :model="formModel" :rules="formRules" label-placement="top">
         <NFormItem :label="$t('business.scope-type')" path="scope_type">
           <NSelect
@@ -559,7 +565,13 @@ onMounted(async () => {
       </template>
     </NModal>
 
-    <NModal v-model:show="showEdit" preset="card" :title="$t('business.adjust-budget-limit')" class="w-480px">
+    <NModal
+      v-model:show="showEdit"
+      preset="card"
+      :title="$t('business.adjust-budget-limit')"
+      :style="{ width: 'min(560px, calc(100vw - 32px))' }"
+      content-style="max-height: calc(88vh - 120px); overflow-y: auto;"
+    >
       <NForm ref="editFormRef" :model="editModel" :rules="editRules" label-placement="top">
         <NFormItem :label="$t('business.new-limit')" path="limit_amount">
           <NInputNumber v-model:value="editModel.limit_amount" :min="0" class="w-full" />

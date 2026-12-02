@@ -55,7 +55,7 @@ func DefaultProtocolForProvider(provider string) string {
 	case "bedrock":
 		return ProtocolBedrock
 	case "vertex":
-		return ProtocolVertex
+		return ProtocolGeminiNative
 	default:
 		return ProtocolOpenAIChat
 	}
@@ -90,7 +90,7 @@ func AllowedProtocolsForProvider(provider string) []string {
 	case "bedrock":
 		return []string{ProtocolBedrock}
 	case "vertex":
-		return []string{ProtocolVertex}
+		return []string{ProtocolGeminiNative, ProtocolVertex}
 	default:
 		return nil
 	}

@@ -23,7 +23,8 @@ import {
   NTabPane,
   NTabs,
   NTag,
-  NText
+  NText,
+  NTooltip
 } from 'naive-ui';
 import type { DataTableColumns, FormInst, FormRules, SelectOption } from 'naive-ui';
 import AvailabilityBar from '@/components/common/availability-bar.vue';
@@ -469,7 +470,11 @@ function openEdit(row: Api.Management.PlatformProxy) {
 }
 
 async function handleCreate() {
-  await formRef.value?.validate();
+  try {
+    await formRef.value?.validate();
+  } catch {
+    return;
+  }
   submitting.value = true;
   try {
     const { error } = await fetchCreatePlatformProxy({
@@ -492,7 +497,11 @@ async function handleCreate() {
 }
 
 async function handleUpdate() {
-  await editFormRef.value?.validate();
+  try {
+    await editFormRef.value?.validate();
+  } catch {
+    return;
+  }
   submitting.value = true;
   try {
     const { error } = await fetchUpdatePlatformProxy(editModel.id, {
@@ -747,12 +756,18 @@ onMounted(loadData);
                       </span>
                     </div>
 
-                    <NSwitch
-                      size="small"
-                      :value="member.binding_enabled"
-                      :disabled="!member.proxy_enabled"
-                      @update:value="val => handleToggleBinding(pool, member, val)"
-                    />
+                    <NTooltip>
+                      <template #trigger>
+                        <NSwitch
+                          size="small"
+                          :value="member.binding_enabled"
+                          :disabled="!member.proxy_enabled"
+                          :aria-label="$t('business.ui.proxyBindingAria', { name: member.proxy_name, provider: providerOptionLabel(pool.provider_key) })"
+                          @update:value="val => handleToggleBinding(pool, member, val)"
+                        />
+                      </template>
+                      {{ $t('business.ui.proxyBindingAria', { name: member.proxy_name, provider: providerOptionLabel(pool.provider_key) }) }}
+                    </NTooltip>
 
                     <NSpace size="small">
                       <NButton
@@ -804,7 +819,13 @@ onMounted(loadData);
       </NTabs>
     </NCard>
 
-    <NModal v-model:show="showCreate" preset="card" :title="$t('business.create-proxy')" class="w-680px">
+        <NModal
+      v-model:show="showCreate"
+      preset="card"
+      :title="$t('business.create-proxy')"
+      :style="{ width: 'min(680px, calc(100vw - 32px))' }"
+      content-style="max-height: calc(88vh - 120px); overflow-y: auto;"
+    >
       <NForm ref="formRef" :model="formModel" :rules="formRules" label-placement="top">
         <NFormItem :label="$t('business.proxy-provider')" path="provider_keys">
           <NSelect
@@ -828,7 +849,12 @@ onMounted(loadData);
                 <NSpace align="center" size="small">
                   <NText depth="3" class="text-12px">{{ $t('business.priority') }}</NText>
                   <NInputNumber v-model:value="b.priority" :min="1" :max="9999" size="small" class="w-90px" />
-                  <NSwitch v-model:value="b.enabled" size="small" />
+                  <NText depth="3" class="text-12px">{{ $t('business.enable') }}</NText>
+                  <NSwitch
+                    v-model:value="b.enabled"
+                    size="small"
+                    :aria-label="$t('business.ui.proxyBindingAria', { name: formModel.name, provider: providerOptionLabel(b.provider_key) })"
+                  />
                 </NSpace>
               </div>
             </div>
@@ -871,7 +897,13 @@ onMounted(loadData);
       </template>
     </NModal>
 
-    <NModal v-model:show="showEdit" preset="card" :title="$t('business.edit-proxy')" class="w-680px">
+        <NModal
+      v-model:show="showEdit"
+      preset="card"
+      :title="$t('business.edit-proxy')"
+      :style="{ width: 'min(680px, calc(100vw - 32px))' }"
+      content-style="max-height: calc(88vh - 120px); overflow-y: auto;"
+    >
       <NForm ref="editFormRef" :model="editModel" :rules="editRules" label-placement="top">
         <NFormItem :label="$t('business.proxy-provider')" path="provider_keys">
           <NSelect
@@ -895,7 +927,12 @@ onMounted(loadData);
                 <NSpace align="center" size="small">
                   <NText depth="3" class="text-12px">{{ $t('business.priority') }}</NText>
                   <NInputNumber v-model:value="b.priority" :min="1" :max="9999" size="small" class="w-90px" />
-                  <NSwitch v-model:value="b.enabled" size="small" />
+                  <NText depth="3" class="text-12px">{{ $t('business.enable') }}</NText>
+                  <NSwitch
+                    v-model:value="b.enabled"
+                    size="small"
+                    :aria-label="$t('business.ui.proxyBindingAria', { name: editModel.name, provider: providerOptionLabel(b.provider_key) })"
+                  />
                 </NSpace>
               </div>
             </div>
@@ -943,8 +980,11 @@ onMounted(loadData);
         {{ $t('business.proxy-policy-hint') }}
       </NAlert>
       <NForm :model="settingsForm" label-placement="top">
-        <NFormItem :label="$t('business.enabled')">
-          <NSwitch v-model:value="settingsForm.enabled" />
+                <NFormItem :label="$t('business.ui.enableAutoFailover')">
+          <NSwitch
+            v-model:value="settingsForm.enabled"
+            :aria-label="$t('business.ui.enableAutoFailover')"
+          />
         </NFormItem>
         <NGrid :cols="2" :x-gap="16">
           <NFormItemGi :label="$t('business.probe-interval-seconds')">

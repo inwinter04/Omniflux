@@ -451,7 +451,7 @@ const alertChannelColumns = computed<DataTableColumns<Api.Management.AlertChanne
   },
   { title: $t('business.alert-channel-target'), key: 'target', minWidth: 230, ellipsis: { tooltip: true } },
   {
-    title: $t('business.alert-channel-secret'),
+    title: $t('business.ui.alertChannelSecretStatus'),
     key: 'has_secret',
     width: 150,
     render: row => supportsChannelSecret(row.channel_type)
@@ -473,6 +473,7 @@ const alertChannelColumns = computed<DataTableColumns<Api.Management.AlertChanne
     key: 'actions',
     width: 185,
     align: 'right',
+    fixed: 'right',
     render: row => h(NSpace, { size: 2, wrap: false, justify: 'end' }, {
       default: () => [
         h(NButton, { size: 'small', quaternary: true, type: 'primary', loading: testingChannelID.value === row.id, disabled: !canManageAlerts.value, onClick: () => handleTestAlertChannel(row) }, { default: () => $t('business.alert-channel-test') }),
@@ -998,8 +999,11 @@ onMounted(loadSettings);
         <NFormItem :label="channelTargetLabel(channelForm.channel_type)" path="target">
           <NInput v-model:value="channelForm.target" :placeholder="channelTargetPlaceholder(channelForm.channel_type)" />
         </NFormItem>
-        <NFormItem :label="$t('business.enable')">
-          <NSwitch v-model:value="channelForm.enabled" />
+        <NFormItem :label="$t('business.ui.enableThisAlertChannel')">
+          <NSwitch
+            v-model:value="channelForm.enabled"
+            :aria-label="$t('business.ui.enableThisAlertChannel')"
+          />
         </NFormItem>
         <NFormItem
           v-if="supportsChannelSecret(channelForm.channel_type)"

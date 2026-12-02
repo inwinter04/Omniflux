@@ -119,7 +119,12 @@ function updateOptionalText(
       />
     </NFormItemGi>
     <NFormItemGi :label="$t('business.assetExtension.scanRequired')">
-      <NSwitch :value="spec.security.scan_required" :disabled="disabled" @update:value="value => updateSecurity('scan_required', value)" />
+      <NSwitch
+        :value="spec.security.scan_required"
+        :disabled="disabled"
+        :aria-label="$t('business.ui.pluginScanRequiredAria')"
+        @update:value="value => updateSecurity('scan_required', value)"
+      />
     </NFormItemGi>
     <NFormItemGi :label="$t('business.assetExtension.license')" required>
       <NInput
@@ -133,7 +138,12 @@ function updateOptionalText(
   <NDivider title-placement="left">{{ $t('business.assetExtension.metering') }}</NDivider>
   <NGrid cols="1 640:3" :x-gap="16">
     <NFormItemGi :label="$t('business.assetExtension.billable')">
-      <NSwitch :value="spec.metering.billable" :disabled="disabled" @update:value="value => updateMetering('billable', value)" />
+      <NSwitch
+        :value="spec.metering.billable"
+        :disabled="disabled"
+        :aria-label="$t('business.ui.pluginBillableAria')"
+        @update:value="value => updateMetering('billable', value)"
+      />
     </NFormItemGi>
     <NFormItemGi :label="$t('business.assetExtension.metric')">
       <NInput

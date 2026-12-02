@@ -173,17 +173,62 @@ func writeProtocolError(w http.ResponseWriter, r *http.Request, status int, code
 	}
 }
 
+// writeProtocolBifrostError renders upstream errors for unified Responses while preserving request IDs.
 func writeProtocolBifrostError(w http.ResponseWriter, r *http.Request, bifrostErr *schemas.BifrostError) {
 	status := http.StatusBadGateway
 	if bifrostErr != nil && bifrostErr.StatusCode != nil && *bifrostErr.StatusCode >= 400 && *bifrostErr.StatusCode < 600 {
 		status = *bifrostErr.StatusCode
 	}
 	_, _, errType, message := extractBifrostErrorInfo(bifrostErr)
+	if isUnsupportedEndpointErr(bifrostErr) {
+		writeProtocolError(w, r, http.StatusNotImplemented, "unsupported_operation",
+			"The upstream provider does not support this endpoint.",
+			apiErrorOptions{
+				Type:      "invalid_request_error",
+				Reason:    "unsupported_operation",
+				Detail:    message,
+				RequestID: requestIDFromContext(r.Context()).String(),
+			})
+		return
+	}
 	writeProtocolError(w, r, status, "upstream_error", "Upstream request failed.",
 		apiErrorOptions{
-			Type:   "upstream_error",
-			Reason: "upstream_request_failed",
-			Detail: message,
-			Params: map[string]any{"upstream_type": errType},
+			Type:      "upstream_error",
+			Reason:    "upstream_request_failed",
+			Detail:    message,
+			Params:    map[string]any{"upstream_type": errType},
+			RequestID: requestIDFromContext(r.Context()).String(),
 		})
+}
+
+// writeEndpointBifrostError maps endpoint-level upstream responses for unary OpenAI-compatible APIs.
+func writeEndpointBifrostError(w http.ResponseWriter, r *http.Request, bifrostErr *schemas.BifrostError) {
+	if isUnsupportedEndpointErr(bifrostErr) {
+		writeProtocolError(w, r, http.StatusNotImplemented, "unsupported_operation",
+			"The upstream provider does not support this endpoint.",
+			apiErrorOptions{
+				Type:      "invalid_request_error",
+				Reason:    "unsupported_operation",
+				Detail:    extractBifrostErrorMessage(bifrostErr),
+				RequestID: requestIDFromContext(r.Context()).String(),
+			})
+		return
+	}
+	writeProtocolBifrostError(w, r, bifrostErr)
+}
+
+func isUnsupportedEndpointErr(err *schemas.BifrostError) bool {
+	if err == nil {
+		return false
+	}
+	status, _, _, message := extractBifrostErrorInfo(err)
+	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented {
+		return true
+	}
+	return strings.Contains(strings.ToLower(message), "html response received from provider")
+}
+
+func extractBifrostErrorMessage(err *schemas.BifrostError) string {
+	_, _, _, message := extractBifrostErrorInfo(err)
+	return message
 }

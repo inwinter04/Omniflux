@@ -218,7 +218,9 @@ onMounted(load);
           <NInput v-model:value="roleMappingText" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" placeholder="staff=developer&#10;admins=org_admin" />
         </NFormItem>
         <NFormItem :label="$t('business.oidc-auto-provision')"><NSwitch v-model:value="form.auto_provision" /></NFormItem>
-        <NFormItem :label="$t('business.enable')"><NSwitch v-model:value="form.enabled" /></NFormItem>
+        <NFormItem :label="$t('business.ui.oidcEnableLoginEntry')">
+          <NSwitch v-model:value="form.enabled" :aria-label="$t('business.ui.oidcEnableLoginEntry')" />
+        </NFormItem>
         <NFormItem :label="$t('business.oidc-callback-url')"><NInput :value="callbackURL" readonly /></NFormItem>
       </NForm>
       <NAlert type="info" :bordered="false">{{ $t('business.oidc-role-safety-hint') }}</NAlert>

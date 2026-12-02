@@ -38,6 +38,7 @@ For enterprise OIDC sign-in and payload compliance, see the [Enterprise Access &
 | `GET /api/v1/organizations` | List organizations (platform administrators see all; others see only the current organization) |
 | `POST /api/v1/organizations` | Create an organization (platform administrators only) |
 | `PATCH /api/v1/organizations/{id}` | Rename an organization (the slug cannot be changed after creation) |
+| `DELETE /api/v1/organizations/{id}` | Delete an organization (platform administrators only; the current organization and organizations with business resources cannot be deleted) |
 
 ### Departments
 

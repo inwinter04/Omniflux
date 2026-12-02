@@ -9,7 +9,8 @@ import {
   NPopconfirm,
   NSpace,
   NTag,
-  NText
+  NText,
+  NTooltip
 } from 'naive-ui';
 import type { DataTableColumns } from 'naive-ui';
 import { formatTime } from '@/utils/admin-status';
@@ -47,19 +48,19 @@ const checkToolColumns = computed<DataTableColumns<Api.Management.MCPServerTool>
 ]);
 
 const columns = computed<DataTableColumns<Api.Management.MCPServer>>(() => [
-  { title: $t('business.name'), key: 'name', minWidth: 160, ellipsis: { tooltip: true } },
+  { title: $t('business.name'), key: 'name', minWidth: 140, ellipsis: { tooltip: true } },
   {
     title: $t('business.mcpTools.transport'),
     key: 'transport',
-    width: 150,
+    width: 130,
     render: row =>
       h(NTag, { size: 'small', bordered: false, type: 'info' }, { default: () => transportText(row.transport) })
   },
-  { title: $t('business.mcpTools.url'), key: 'url', minWidth: 230, ellipsis: { tooltip: true } },
+  { title: $t('business.mcpTools.url'), key: 'url', width: 200, ellipsis: { tooltip: true } },
   {
     title: $t('business.mcpTools.authType'),
     key: 'auth_type',
-    width: 150,
+    width: 160,
     render: row =>
       h(NSpace, { size: 4, vertical: true }, {
         default: () => [
@@ -101,7 +102,7 @@ const columns = computed<DataTableColumns<Api.Management.MCPServer>>(() => [
   {
     title: $t('business.mcpTools.lastCheck'),
     key: 'last_check_status',
-    width: 190,
+    width: 170,
     render: row =>
       h(NSpace, { size: 4, vertical: true }, {
         default: () => [
@@ -123,16 +124,16 @@ const columns = computed<DataTableColumns<Api.Management.MCPServer>>(() => [
   {
     title: $t('business.updated-at'),
     key: 'updated_at',
-    width: 180,
+    width: 150,
     render: row => formatTime(row.updated_at)
   },
   {
     title: $t('business.actions'),
     key: 'actions',
-    width: 270,
+    width: 240,
     fixed: 'right',
     render: row =>
-      h(NSpace, { size: 4 }, {
+      h(NSpace, { size: 4, wrap: false }, {
         default: () => [
           h(
             NButton,
@@ -158,15 +159,25 @@ const columns = computed<DataTableColumns<Api.Management.MCPServer>>(() => [
             { default: () => $t('business.edit') }
           ),
           h(
-            NButton,
+            NTooltip,
+            null,
             {
-              size: 'small',
-              quaternary: true,
-              type: row.enabled ? 'warning' : 'success',
-              disabled: !canManage.value,
-              onClick: () => toggleEnabled(row)
-            },
-            { default: () => $t(row.enabled ? 'business.disabled' : 'business.enabled') }
+              trigger: () =>
+                h(
+                  NButton,
+                  {
+                    size: 'small',
+                    quaternary: true,
+                    type: row.enabled ? 'warning' : 'primary',
+                    disabled: !canManage.value,
+                    'aria-label': $t(row.enabled ? 'business.ui.disableThisMcpServer' : 'business.ui.enableThisMcpServer'),
+                    onClick: () => toggleEnabled(row)
+                  },
+                  { default: () => $t(row.enabled ? 'business.disabled' : 'business.enable') }
+                ),
+              default: () =>
+                $t(row.enabled ? 'business.ui.disableThisMcpServer' : 'business.ui.enableThisMcpServer')
+            }
           ),
           h(
             NPopconfirm,
@@ -285,7 +296,7 @@ function removeServer(server: Api.Management.MCPServer) {
     :data="list"
     :loading="loading"
     :bordered="false"
-    :scroll-x="1420"
+    :scroll-x="1320"
     :pagination="{ pageSize: 15 }"
   />
 

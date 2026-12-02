@@ -225,6 +225,7 @@ func New(deps ServerDeps) http.Handler {
 			r.Get("/organizations", deps.Organizations)
 			r.Post("/organizations", deps.CreateOrganization)
 			r.Patch("/organizations/{id}", deps.UpdateOrganization)
+			r.Delete("/organizations/{id}", deps.DeleteOrganization)
 			r.Get("/departments", deps.Departments)
 			r.Post("/departments", deps.CreateDepartment)
 			r.Patch("/departments/{id}", deps.UpdateDepartment)

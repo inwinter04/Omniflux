@@ -206,6 +206,7 @@ export const zhCNBackendErrors: Record<string, string> = {
   'failed-to-delete-the-application': '删除应用失败',
   'failed-to-delete-the-budget': '删除预算失败',
   'upstream-did-not-return-a-model': '上游未返回模型列表，请检查凭据、接口地址或改为手动输入',
+  'upstream-did-not-return-a-model-http': '上游未返回模型列表（HTTP {status_code}），请检查凭据、接口地址或改为手动输入',
   'invalid-audit-event-id': '审计事件 ID 不合法',
   'audit-event-does-not-exist-or': '审计事件不存在或不属于当前组织',
   'failed-to-generate-the-api-key': '生成 API Key 失败',
@@ -526,7 +527,12 @@ export const zhCNBackendErrors: Record<string, string> = {
   'invalid-oidc-provider-id': 'OIDC 身份提供方 ID 不合法',
   'failed-to-update-oidc-provider': '更新 OIDC 身份提供方失败',
   'oidc-provider-does-not-exist': 'OIDC 身份提供方不存在',
-  'failed-to-delete-oidc-provider': '删除 OIDC 身份提供方失败'
+  'failed-to-delete-oidc-provider': '删除 OIDC 身份提供方失败',
+  'cannot-delete-current-organization': '不能删除当前登录组织',
+  'organization-still-has-resources': '组织仍有资源，请先清理后再删除',
+  'failed-to-delete-the-organization': '删除组织失败',
+  'unsupported_operation': '不支持的操作',
+  'upstream_file_content_unsupported': '上游不支持当前文件内容'
 };
 
 export const enUSBackendErrors: Record<string, string> = {
@@ -742,6 +748,8 @@ export const enUSBackendErrors: Record<string, string> = {
   'failed-to-delete-the-budget': 'Failed to delete the budget',
   'upstream-did-not-return-a-model':
     'Upstream did not return a model list. Check credentials and API endpoint, or enter models manually.',
+  'upstream-did-not-return-a-model-http':
+    'Upstream did not return a model list (HTTP {status_code}). Check credentials and API endpoint, or enter models manually.',
   'invalid-audit-event-id': 'Invalid audit event ID',
   'audit-event-does-not-exist-or': 'Audit event does not exist or does not belong to the current organization',
   'failed-to-generate-the-api-key': 'Failed to generate the API key',
@@ -1074,5 +1082,10 @@ export const enUSBackendErrors: Record<string, string> = {
   'invalid-oidc-provider-id': 'OIDC identity provider ID is invalid',
   'failed-to-update-oidc-provider': 'Failed to update the OIDC identity provider',
   'oidc-provider-does-not-exist': 'The OIDC identity provider does not exist',
-  'failed-to-delete-oidc-provider': 'Failed to delete the OIDC identity provider'
+  'failed-to-delete-oidc-provider': 'Failed to delete the OIDC identity provider',
+  'cannot-delete-current-organization': 'You cannot delete the organization you are currently signed in to',
+  'organization-still-has-resources': 'The organization still has resources; remove them before deleting it',
+  'failed-to-delete-the-organization': 'Failed to delete the organization',
+  'unsupported_operation': 'The operation is not supported',
+  'upstream_file_content_unsupported': 'The upstream provider does not support this file content'
 };

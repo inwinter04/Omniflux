@@ -40,6 +40,11 @@ export function fetchUpdateOrganization(id: string, params: Api.Management.Updat
   });
 }
 
+/** Delete an organization; blocked for the current organization and organizations that still have resources */
+export function fetchDeleteOrganization(id: string) {
+  return request({ url: `/organizations/${id}`, method: 'delete' });
+}
+
 /** Create a project under a department */
 export function fetchCreateProject(params: Api.Management.CreateProjectParams) {
   return request<{ id: string }>({

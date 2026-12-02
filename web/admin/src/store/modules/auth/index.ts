@@ -131,6 +131,11 @@ export const useAuthStore = defineStore(SetupStoreId.Auth, () => {
     const isClear = checkTabClear();
 
     recordUserId();
+
+    // 上一次会话可能残留旧权限路由；先用新 userInfo 重建路由，再执行登录后跳转。
+    await routeStore.resetStore();
+    if (generation === sessionGeneration.value) await routeStore.initAuthRoute();
+
     await redirectFromLogin(redirect && !isClear);
 
     return generation === sessionGeneration.value;

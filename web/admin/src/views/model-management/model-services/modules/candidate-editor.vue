@@ -108,7 +108,7 @@ const columns = computed<DataTableColumns<CandidateDraft>>(() => [
   {
     title: $t('business.priority'),
     key: 'priority',
-    width: 95,
+    width: 80,
     render: row =>
       h(NInputNumber, {
         value: row.priority,
@@ -120,7 +120,7 @@ const columns = computed<DataTableColumns<CandidateDraft>>(() => [
   {
     title: $t('business.weight'),
     key: 'weight',
-    width: 90,
+    width: 80,
     render: row =>
       h(NInputNumber, {
         value: row.weight,
@@ -132,7 +132,7 @@ const columns = computed<DataTableColumns<CandidateDraft>>(() => [
   {
     title: $t('business.input-price-million'),
     key: 'input_cost_per_million',
-    width: 130,
+    width: 115,
     render: row =>
       h(NInputNumber, {
         value: row.input_cost_per_million,
@@ -145,7 +145,7 @@ const columns = computed<DataTableColumns<CandidateDraft>>(() => [
   {
     title: $t('business.output-price-million'),
     key: 'output_cost_per_million',
-    width: 130,
+    width: 115,
     render: row =>
       h(NInputNumber, {
         value: row.output_cost_per_million,
@@ -158,7 +158,7 @@ const columns = computed<DataTableColumns<CandidateDraft>>(() => [
   {
     title: $t('business.cache-read-price-million'),
     key: 'cache_read_cost_per_million',
-    width: 135,
+    width: 115,
     render: row =>
       h(NInputNumber, {
         value: row.cache_read_cost_per_million,
@@ -173,7 +173,7 @@ const columns = computed<DataTableColumns<CandidateDraft>>(() => [
   {
     title: $t('business.cache-write-price-million'),
     key: 'cache_write_cost_per_million',
-    width: 135,
+    width: 115,
     render: row =>
       h(NInputNumber, {
         value: row.cache_write_cost_per_million,
@@ -188,7 +188,7 @@ const columns = computed<DataTableColumns<CandidateDraft>>(() => [
   {
     title: $t('business.quality-score'),
     key: 'quality_score',
-    width: 100,
+    width: 90,
     render: row =>
       h(NInputNumber, {
         value: row.quality_score,
@@ -202,7 +202,7 @@ const columns = computed<DataTableColumns<CandidateDraft>>(() => [
   {
     title: $t('business.settlement-currency'),
     key: 'cost_currency',
-    width: 150,
+    width: 120,
     render: row =>
       h(NSelect, {
         value: row.cost_currency,
@@ -214,7 +214,7 @@ const columns = computed<DataTableColumns<CandidateDraft>>(() => [
   {
     title: $t('business.context-window'),
     key: 'context_window',
-    width: 120,
+    width: 110,
     render: row =>
       h(NInputNumber, {
         value: row.context_window,
@@ -229,7 +229,7 @@ const columns = computed<DataTableColumns<CandidateDraft>>(() => [
   {
     title: $t('business.capabilities'),
     key: 'capabilities',
-    width: 210,
+    width: 180,
     render: row =>
       h(NSelect, {
         value: row.capabilities,
@@ -245,7 +245,7 @@ const columns = computed<DataTableColumns<CandidateDraft>>(() => [
   {
     title: $t('business.tags'),
     key: 'tags',
-    width: 190,
+    width: 150,
     render: row =>
       h(NDynamicTags, {
         value: row.tags,
@@ -257,6 +257,7 @@ const columns = computed<DataTableColumns<CandidateDraft>>(() => [
     title: $t('business.status'),
     key: 'status',
     width: 110,
+    fixed: 'right',
     render: row =>
       h(NSelect, {
         value: row.status,
@@ -405,7 +406,7 @@ function selectModel(row: CandidateDraft, modelID: string) {
     :data="props.candidates"
     size="small"
     :bordered="false"
-    :scroll-x="2000"
+    :scroll-x="1850"
     :max-height="420"
     :row-key="row => `${row.provider_account_id}-${row.upstream_model}-${props.candidates.indexOf(row)}`"
   />

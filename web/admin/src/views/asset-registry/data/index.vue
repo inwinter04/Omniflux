@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { NTabPane, NTabs } from 'naive-ui';
+import { NAlert, NTabPane, NTabs } from 'naive-ui';
 import { $t } from '@/locales';
 import { usePermission } from '@/hooks/common/permission';
 import ExtensionAssetPage from '../modules/extension-asset-page.vue';
@@ -51,6 +51,9 @@ function handleTabChange(value: string | number) {
 <template>
   <div class="min-h-full bg-#f6f7f9 p-4px dark:bg-#101014">
     <NCard :title="showTabs ? undefined : activeTabTitle" :bordered="false" class="card-wrapper">
+      <NAlert type="info" :bordered="false" class="mb-12px">
+        {{ $t('business.ui.assetRegistryGovernanceNotice') }}
+      </NAlert>
       <NTabs v-if="showTabs" v-model:value="activeTab" type="line" animated @update:value="handleTabChange">
         <NTabPane v-for="tab in availableTabs" :key="tab.value" :name="tab.value" :tab="tab.label">
           <ExtensionAssetPage :key="tab.value" :asset-type="tab.value" />

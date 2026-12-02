@@ -105,6 +105,7 @@ const columns = computed<DataTableColumns<VariableDraft>>(() => [
           size: 'small',
           value: Boolean(row.default),
           disabled: props.disabled,
+          'aria-label': $t('business.ui.templateVariableDefaultAria', { name: row.name }),
           'onUpdate:value': value => (row.default = value)
         });
       if (row.type === 'number' || row.type === 'integer')

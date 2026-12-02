@@ -701,6 +701,90 @@ func (d ServerDeps) CreateOrganization(w http.ResponseWriter, r *http.Request) {
 	adminOK(w, map[string]string{"id": orgID.String()})
 }
 
+// organizationChildResourceTables 是删除组织前必须检查的业务资源表。
+// 技术表(凭据、健康检查、审计等)允许随组织级联清理,不阻止删除。
+var organizationChildResourceTables = []string{
+	"users", "departments", "projects", "applications",
+	"provider_accounts", "model_services", "assets", "route_policies",
+	"api_keys", "budget_windows", "alert_channels", "permission_groups",
+	"prompt_evaluation_sets", "agent_sessions", "agent_runs", "mcp_servers",
+	"oidc_providers", "saml_providers", "scim_tokens",
+	"usage_records", "policy_decisions",
+}
+
+// DeleteOrganization 删除无业务资源的组织;仅 platform_admin 可调用。
+// 当前登录组织必须先切换后才能删除,避免管理员删除自己的会话归属。
+func (d ServerDeps) DeleteOrganization(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.FromContext(r.Context())
+	if !ok {
+		adminFail(w, http.StatusUnauthorized, "authentication-required")
+		return
+	}
+	if !isPlatformAdmin(principal) {
+		adminError(w, http.StatusForbidden, "PERMISSION_DENIED", "platform-admin-permission-is-required", nil)
+		return
+	}
+	orgID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		adminError(w, http.StatusBadRequest, "ORG_ID_INVALID", "invalid-organization-id", nil)
+		return
+	}
+	if orgID == principal.OrganizationID {
+		adminError(w, http.StatusConflict, "ORG_CANNOT_DELETE_CURRENT", "cannot-delete-current-organization", nil)
+		return
+	}
+	var orgName, orgSlug string
+	err = d.Pool.QueryRow(r.Context(), `SELECT name, slug FROM organizations WHERE id = $1`, orgID).Scan(&orgName, &orgSlug)
+	if errors.Is(err, pgx.ErrNoRows) {
+		adminError(w, http.StatusNotFound, "ORG_NOT_FOUND", "organization-does-not-exist", nil)
+		return
+	}
+	if err != nil {
+		adminError(w, http.StatusInternalServerError, "ORG_DELETE_FAILED", "failed-to-delete-the-organization", nil)
+		return
+	}
+
+	inUse := []string{}
+	for _, table := range organizationChildResourceTables {
+		var exists bool
+		err = d.Pool.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM `+table+` WHERE organization_id = $1)`, orgID).Scan(&exists)
+		if err != nil {
+			adminError(w, http.StatusInternalServerError, "ORG_DELETE_FAILED", "failed-to-delete-the-organization", nil)
+			return
+		}
+		if exists {
+			inUse = append(inUse, table)
+		}
+	}
+	if len(inUse) > 0 {
+		adminError(w, http.StatusConflict, "ORG_IN_USE", "organization-still-has-resources", map[string]any{"resources": inUse})
+		return
+	}
+
+	err = pgx.BeginFunc(r.Context(), d.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(r.Context(), `DELETE FROM organizations WHERE id = $1`, orgID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return pgx.ErrNoRows
+		}
+		return writeAuditEvent(r.Context(), tx, principal.OrganizationID, principal.UserID,
+			"organization.deleted", "organization", orgID.String(),
+			map[string]any{"name": orgName, "slug": orgSlug},
+			map[string]any{"deleted": true, "name": orgName, "slug": orgSlug})
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		adminError(w, http.StatusNotFound, "ORG_NOT_FOUND", "organization-does-not-exist", nil)
+		return
+	}
+	if err != nil {
+		adminError(w, http.StatusInternalServerError, "ORG_DELETE_FAILED", "failed-to-delete-the-organization", nil)
+		return
+	}
+	adminOK(w, map[string]string{"status": "deleted"})
+}
+
 // UpdateOrganization 修改组织名称;platform_admin 可改任意组织,
 // 组织内 org_admin 及以上仅可改自己所在组织。slug 创建后不可变更。
 func (d ServerDeps) UpdateOrganization(w http.ResponseWriter, r *http.Request) {

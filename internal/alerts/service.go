@@ -881,7 +881,7 @@ func (s *Service) loadSecret(ctx context.Context, channelID uuid.UUID) ([]byte, 
 	return secret, nil
 }
 
-// SendTestChannel 立即投递测试通知;审计只记录结果,不记录渠道密钥。
+// SendTestChannel 立即投递测试通知,并把本次结果写入投递历史;审计只记录结果,不记录渠道密钥。
 func (s *Service) SendTestChannel(ctx context.Context, orgID, channelID, actorUserID uuid.UUID) error {
 	var channel Channel
 	var secretExists bool
@@ -907,22 +907,46 @@ func (s *Service) SendTestChannel(ctx context.Context, orgID, channelID, actorUs
 		CreatedAt: time.Now().UTC(), channel: channel,
 	}
 	deliveryErr := s.deliver(ctx, item)
-	result := "success"
+	state := "sent"
+	message := ""
 	if deliveryErr != nil {
-		result = "failure"
+		state = "failed"
+		message = SanitizeDetail(deliveryErr.Error())
 	}
-	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO audit_events(organization_id, actor_user_id, actor_type, action, resource_type, resource_id, result, after_state)
-		VALUES ($1,$2,'user','alert.channel_tested','alert_channel',$3,$4,$5)
-	`, orgID, actorUserID, channelID.String(), result, mustJSON(map[string]any{
-		"channel_id": channelID.String(), "channel_type": channel.ChannelType,
-		"target": SanitizeSensitiveText(channel.Target),
-	})); err != nil {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var lastError *string
+		if message != "" {
+			lastError = &message
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO alert_outbox(
+				id, organization_id, channel_id, event_type, severity, dedupe_key,
+				title, summary, metadata, state, attempts, max_attempts,
+				next_retry_at, last_error, sent_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,1,1,now(),$11,
+				CASE WHEN $10 = 'sent' THEN now() ELSE NULL END)
+		`, item.ID, orgID, item.ChannelID, item.EventType, item.Severity, item.DedupeKey,
+			item.Title, item.Summary, item.Metadata, state, lastError); err != nil {
+			return err
+		}
+		result := "success"
+		if deliveryErr != nil {
+			result = "failure"
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO audit_events(organization_id, actor_user_id, actor_type, action, resource_type, resource_id, result, after_state)
+			VALUES ($1,$2,'user','alert.channel_tested','alert_channel',$3,$4,$5)
+		`, orgID, actorUserID, channelID.String(), result, mustJSON(map[string]any{
+			"channel_id": channelID.String(), "channel_type": channel.ChannelType,
+			"target": SanitizeSensitiveText(channel.Target),
+		}))
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	return deliveryErr
 }
-
 func writeResultAuditTx(ctx context.Context, tx pgx.Tx, item outboxItem, result, lastError string) error {
 	action := "alert.sent"
 	if result != "success" {

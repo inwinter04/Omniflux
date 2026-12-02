@@ -26,6 +26,37 @@ type providerModelResponse struct {
 	OutputCostPerMillion *float64 `json:"output_cost_per_million"`
 }
 
+func writeVertexExpressModels(w http.ResponseWriter, ctx context.Context) {
+	ids := []string{
+		"gemini-3-flash-preview",
+		"gemini-2.5-flash",
+		"gemini-2.5-flash-lite",
+		"gemini-2.5-pro",
+		"gemini-2.0-flash",
+	}
+	// Vertex Express does not expose a model listing endpoint; Vertex Gemini prices match the public Gemini catalog.
+	prices := bifrostx.LookupModelPrices(ctx, "gemini", ids)
+	models := make([]providerModelResponse, 0, len(ids))
+	for _, id := range ids {
+		item := providerModelResponse{ID: id, Name: id}
+		if price := prices[id]; price.Found {
+			item.InputCostPerMillion = new(price.Input)
+			item.OutputCostPerMillion = new(price.Output)
+		}
+		models = append(models, item)
+	}
+	adminOK(w, map[string]any{
+		"models":          models,
+		"pricing_source":  "models.dev",
+		"pricing_kind":    "payg",
+		"plan_kind":       "",
+		"quota_kind":      "none",
+		"quota_support":   "unsupported",
+		"credential_kind": "inference_api_key",
+		"quota_docs_url":  "",
+	})
+}
+
 func (d ServerDeps) ProviderModels(w http.ResponseWriter, r *http.Request) {
 	principal, ok := auth.FromContext(r.Context())
 	if !ok || d.requirePermission(w, principal, auth.PermProviderManage) != nil {
@@ -50,19 +81,27 @@ func (d ServerDeps) ProviderModels(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusInternalServerError, "PROVIDER_MODELS_FAILED", "failed-to-build-provider-proxy", nil)
 		return
 	}
-	modelsURL, headers, err := governance.ProviderProbeRequestForProtocol(access.Provider, access.APIProtocol, access.BaseURL, access.APIKey)
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if governance.IsVertexExpressAccount(access.Provider, access.APIProtocol, access.BaseURL) {
+		writeVertexExpressModels(w, ctx)
+		return
+	}
+	probe, err := governance.ProviderProbeHTTPRequestForProtocol(access.Provider, access.APIProtocol, access.BaseURL, access.APIKey)
 	if err != nil {
 		adminError(w, http.StatusBadRequest, "PROVIDER_MODELS_UNSUPPORTED", "models-cannot-be-fetched-automatically-for", nil)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL, nil)
+	var body io.Reader
+	if probe.Body != "" {
+		body = strings.NewReader(probe.Body)
+	}
+	req, err := http.NewRequestWithContext(ctx, probe.Method, probe.URL, body)
 	if err != nil {
 		adminError(w, http.StatusInternalServerError, "PROVIDER_MODELS_FAILED", "failed-to-create-the-model-query", nil)
 		return
 	}
-	for key, value := range headers {
+	for key, value := range probe.Headers {
 		req.Header.Set(key, value)
 	}
 	resp, err := client.Do(req)
@@ -72,7 +111,7 @@ func (d ServerDeps) ProviderModels(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		adminError(w, http.StatusBadGateway, "PROVIDER_MODELS_REJECTED", "upstream-did-not-return-a-model", nil)
+		adminError(w, http.StatusBadGateway, "PROVIDER_MODELS_REJECTED", "provider-models-rejected", map[string]any{"status_code": resp.StatusCode})
 		return
 	}
 	var payload struct {

@@ -271,7 +271,10 @@ async function save() {
           </NFormItem>
         </template>
         <NFormItem v-if="showClearCredentials" :label="$t('business.mcpTools.clearCredentials')">
-          <NSwitch v-model:value="clearCredentials" />
+          <NSwitch
+            v-model:value="clearCredentials"
+            :aria-label="$t('business.ui.mcpClearCredentialsAria')"
+          />
         </NFormItem>
         <NFormItem :label="$t('business.mcpTools.allowedTools')">
           <NSelect
@@ -298,8 +301,11 @@ async function save() {
         <NFormItem :label="$t('business.mcpTools.timeout')">
           <NInputNumber v-model:value="form.timeout_seconds" :min="1" :max="120" class="w-full" />
         </NFormItem>
-        <NFormItem :label="$t('business.enable')">
-          <NSwitch v-model:value="form.enabled" />
+        <NFormItem :label="$t('business.ui.enableThisMcpServer')">
+          <NSwitch
+            v-model:value="form.enabled"
+            :aria-label="$t('business.ui.mcpEnabledAria')"
+          />
         </NFormItem>
         <NAlert type="info" :bordered="false">{{ $t('business.mcpTools.toolsHint') }}</NAlert>
       </NForm>
