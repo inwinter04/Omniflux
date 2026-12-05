@@ -242,6 +242,91 @@ declare namespace Api {
       proxy_url?: string;
     }
 
+    type PlatformPluginStatus = 'stopped' | 'running' | 'failed' | 'disabled';
+
+    interface PlatformPluginPermission {
+      name: string;
+      description?: string;
+    }
+
+    type PlatformPluginLocalizedText = string | {
+      default: string;
+      [locale: string]: string;
+    };
+
+    interface PlatformPluginUIExtension {
+      type: 'page' | 'panel' | 'form' | 'table' | 'action' | 'menu';
+      slot: string;
+      title: PlatformPluginLocalizedText;
+      description?: PlatformPluginLocalizedText;
+      component: string;
+      props?: Record<string, unknown>;
+      order: number;
+    }
+
+    interface PlatformPluginVersion {
+      id: string;
+      plugin_id: string;
+      version: string;
+      package_name: string;
+      package_size: number;
+      package_sha256: string;
+      manifest: PlatformPluginManifest;
+      created_at: string;
+    }
+
+    interface PlatformPluginRuntime {
+      type: 'binary' | 'jar';
+      endpoint?: string;
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+      start_timeout_seconds: number;
+      invoke_timeout_seconds: number;
+    }
+
+    interface PlatformPluginManifest {
+      name: string;
+      version: string;
+      runtime: PlatformPluginRuntime;
+      permissions?: PlatformPluginPermission[];
+      extension_points?: string[];
+      ui_extensions?: PlatformPluginUIExtension[];
+    }
+
+    interface PlatformPlugin {
+      runtime_type: 'binary' | 'jar';
+      entrypoint: string;
+      package_name: string;
+      package_size: number;
+      package_sha256: string;
+      id: string;
+      organization_id: string;
+      name: string;
+      version: string;
+      manifest: PlatformPluginManifest;
+      status: PlatformPluginStatus;
+      created_at: string;
+      updated_at: string;
+    }
+
+    interface PlatformPluginInstallParams {
+      manifest: PlatformPluginManifest;
+    }
+
+    interface PlatformPluginInvokeParams {
+      input: unknown;
+    }
+
+    interface PlatformPluginInvokeResponse {
+      output: unknown;
+    }
+
+    interface PlatformPluginStatusResponse {
+      plugin: PlatformPlugin;
+      health: string;
+    }
+
     interface ProviderAccount {
       id: string;
       provider: string;

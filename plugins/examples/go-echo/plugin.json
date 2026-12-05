@@ -1,0 +1,63 @@
+{
+  "name": "go-echo",
+  "version": "1.3.0",
+  "runtime": {
+    "type": "binary",
+    "entrypoint": "go-echo.exe",
+    "start_timeout_seconds": 10,
+    "invoke_timeout_seconds": 5
+  },
+  "permissions": [
+    {"name": "chat.intercept", "description": "Observe chat extension payloads."},
+    {"name": "audit.observe", "description": "Observe plugin audit events."}
+  ],
+  "extension_points": ["pre_chat", "post_chat", "audit"],
+  "ui_extensions": [
+    {
+      "type": "panel",
+      "slot": "plugin.detail",
+      "title": {"default": "Echo 摘要", "zh-CN": "Echo 摘要", "en-US": "Echo summary"},
+      "description": {"default": "展示插件包内的声明式面板。", "zh-CN": "展示插件包内的声明式面板。", "en-US": "Shows the declarative panel from the plugin package."},
+      "component": "builtin-panel",
+      "props": {
+        "text": {
+          "default": "Echo 插件在平台扩展点上返回 continue。",
+          "zh-CN": "Echo 插件在平台扩展点上返回 continue。",
+          "en-US": "The echo plugin returns continue for platform extension points."
+        }
+      },
+      "order": 10
+    },
+    {
+      "type": "action",
+      "slot": "plugin.detail",
+      "title": {"default": "运行 Echo", "zh-CN": "运行 Echo", "en-US": "Run echo"},
+      "description": {"default": "使用声明的 JSON 负载调用插件。", "zh-CN": "使用声明的 JSON 负载调用插件。", "en-US": "Calls the plugin with a declared JSON payload."},
+      "component": "builtin-action",
+      "props": {
+        "button_text": {"default": "运行 Echo", "zh-CN": "运行 Echo", "en-US": "Run echo"},
+        "input": {"text": "extension demo"}
+      },
+      "order": 20
+    },
+    {
+      "type": "table",
+      "slot": "plugin.detail",
+      "title": {"default": "扩展点", "zh-CN": "扩展点", "en-US": "Extension points"},
+      "description": {"default": "当前插件声明的平台扩展点。", "zh-CN": "当前插件声明的平台扩展点。", "en-US": "The extension points declared by this plugin."},
+      "component": "builtin-table",
+      "props": {
+        "columns": [
+          {"key": "point", "title": {"default": "扩展点", "zh-CN": "扩展点", "en-US": "Point"}},
+          {"key": "purpose", "title": {"default": "用途", "zh-CN": "用途", "en-US": "Purpose"}}
+        ],
+        "rows": [
+          {"point": "pre_chat", "purpose": {"default": "观察聊天输入", "zh-CN": "观察聊天输入", "en-US": "Observe chat input"}},
+          {"point": "post_chat", "purpose": {"default": "观察聊天输出", "zh-CN": "观察聊天输出", "en-US": "Observe chat output"}},
+          {"point": "audit", "purpose": {"default": "观察插件审计事件", "zh-CN": "观察插件审计事件", "en-US": "Observe plugin audit events"}}
+        ]
+      },
+      "order": 30
+    }
+  ]
+}

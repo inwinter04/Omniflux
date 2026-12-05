@@ -381,6 +381,28 @@ func (d Deps) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	reason, blocked := d.invokeExtensionPoint(r.Context(), keyCtx.OrganizationID, "pre_chat", map[string]any{
+		"request_id": requestIDFromContext(r.Context()).String(),
+		"model":      meta.Model,
+		"stream":     meta.Stream,
+		"messages":   input,
+	})
+	if blocked {
+		apiError(w, http.StatusForbidden, "chat_blocked_by_plugin", "Request blocked by a pre_chat plugin.",
+			apiErrorOptions{Reason: "chat_blocked_by_plugin", Params: map[string]any{"reason": reason}})
+		return
+	}
+	postWriter := newPostChatResponseWriter(w)
+	w = postWriter
+	defer func() {
+		d.invokeExtensionPoint(r.Context(), keyCtx.OrganizationID, "post_chat", map[string]any{
+			"request_id":   requestIDFromContext(r.Context()).String(),
+			"model":        meta.Model,
+			"status":       postWriter.status,
+			"content_type": postWriter.header.Get("Content-Type"),
+			"bytes":        postWriter.bytes,
+		})
+	}()
 	start := time.Now()
 
 	svc, found, allowed, err := d.resolveAuthorizedTarget(r.Context(), keyCtx, meta.Model, "invoke")
@@ -429,6 +451,17 @@ func (d Deps) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	decision := EvaluateRoute(svc.Candidates, svc.Policy, reqCtx, scores, d.fxRatesSnapshot(), rr)
 	decision.SessionKey = sessionKey
 	decision.Protocol = ClientProtocolOpenAIChat
+	reason, blocked = d.invokeExtensionPoint(r.Context(), keyCtx.OrganizationID, "route", map[string]any{
+		"request_id": requestIDFromContext(r.Context()).String(),
+		"model":      meta.Model,
+		"stream":     meta.Stream,
+		"decision":   decision,
+	})
+	if blocked {
+		apiError(w, http.StatusForbidden, "route_blocked_by_plugin", "Route blocked by a route plugin.",
+			apiErrorOptions{Reason: "route_blocked_by_plugin", Params: map[string]any{"reason": reason}})
+		return
+	}
 	if len(decision.Chain) == 0 {
 		apiError(w, http.StatusNotFound, "no_eligible_candidates", "No upstream model candidate matches the route policy constraints or request requirements.",
 			apiErrorOptions{Reason: "no_eligible_candidates", Param: "model", Params: map[string]any{"model": meta.Model}})

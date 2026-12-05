@@ -1,0 +1,4 @@
+grpcio>=1.72.0
+protobuf>=7.36.2
+# grpcio-tools 只在重新生成本地 Python 契约代码时需要。
+# grpcio-tools>=1.72.0

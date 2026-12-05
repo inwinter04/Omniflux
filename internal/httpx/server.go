@@ -23,6 +23,7 @@ import (
 	"github.com/inwinter04/omniflux/internal/governance"
 	"github.com/inwinter04/omniflux/internal/infra"
 	"github.com/inwinter04/omniflux/internal/mail"
+	"github.com/inwinter04/omniflux/internal/plugin"
 )
 
 type ServerDeps struct {
@@ -39,6 +40,7 @@ type ServerDeps struct {
 	Mailer          mail.Sender
 	Governance      *governance.Manager
 	Alerts          *alerts.Service
+	Plugins         *plugin.Service
 	ReloadEngine    func(context.Context) error
 	RateLimitPerMin int
 	BudgetFailOpen  bool
@@ -50,6 +52,12 @@ type ServerDeps struct {
 func New(deps ServerDeps) http.Handler {
 	if deps.Alerts == nil && deps.Pool != nil {
 		deps.Alerts = alerts.NewService(deps.Pool, deps.Mailer, deps.MasterKey, deps.Logger)
+	}
+	if deps.Plugins == nil && deps.Pool != nil {
+		deps.Plugins = plugin.NewService(deps.Pool, plugin.NewManager())
+	}
+	if deps.Plane != nil {
+		deps.Plane.Extensions = deps.Plugins
 	}
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -307,6 +315,19 @@ func New(deps ServerDeps) http.Handler {
 			r.Patch("/mcp/servers/{id}", deps.UpdateMCPServer)
 			r.Delete("/mcp/servers/{id}", deps.DeleteMCPServer)
 			r.Post("/mcp/servers/{id}/check", deps.CheckMCPServer)
+			r.Get("/plugins", deps.ListPlugins)
+			r.Post("/plugins", deps.CreatePlugin)
+			r.Get("/plugins/{id}", deps.GetPlugin)
+			r.Post("/plugins/{id}/start", deps.StartPlugin)
+			r.Post("/plugins/{id}/stop", deps.StopPlugin)
+			r.Post("/plugins/{id}/invoke", deps.InvokePlugin)
+			r.Get("/plugins/{id}/status", deps.GetPluginStatus)
+			r.Get("/plugins/{id}/versions", deps.ListPluginVersions)
+			r.Post("/plugins/{id}/upgrade", deps.UpgradePlugin)
+			r.Post("/plugins/{id}/enable", deps.EnablePlugin)
+			r.Post("/plugins/{id}/disable", deps.DisablePlugin)
+			r.Post("/plugins/{id}/rollback", deps.RollbackPlugin)
+			r.Delete("/plugins/{id}", deps.UninstallPlugin)
 			r.Get("/api-keys", deps.APIKeys)
 			r.Get("/usage/summary", deps.UsageSummary)
 			r.Get("/usage/trend", deps.UsageTrend)

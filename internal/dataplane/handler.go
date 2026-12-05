@@ -16,6 +16,7 @@ import (
 	"github.com/inwinter04/omniflux/internal/alerts"
 	"github.com/inwinter04/omniflux/internal/bifrostx"
 	"github.com/inwinter04/omniflux/internal/fx"
+	"github.com/inwinter04/omniflux/internal/plugin"
 )
 
 // UpstreamQuotaItem 表示由授权上游供应商账户查询得到的归一化余额或套餐额度窗口。
@@ -47,12 +48,19 @@ type Deps struct {
 	OnTransportError      func(providerKey string)
 	QueryUpstreamBalances func(ctx context.Context, orgID, projectID uuid.UUID) ([]UpstreamQuotaItem, error)
 	Streams               *StreamTracker
+	Extensions            ExtensionInvoker
 
 	rateLimiter   *rateLimiter
 	concurrency   *concurrencyLimiter
 	breaker       *CandidateBreaker
 	affinity      *sessionAffinityStore
 	responseCache *responseCacheStore
+}
+
+// ExtensionInvoker 是数据面对插件扩展点的最小依赖，避免引入完整插件服务。
+type ExtensionInvoker interface {
+	InvokeExtensionPoint(ctx context.Context, organizationID uuid.UUID, point string,
+		actorUserID *uuid.UUID, actorType string, payload any) ([]plugin.ExtensionResult, error)
 }
 
 // SetCircuitOpenAlert 装配熔断开启回调;回调先查候选组织,再写入隔离的告警事件。

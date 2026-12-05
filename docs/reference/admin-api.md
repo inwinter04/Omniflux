@@ -383,6 +383,32 @@ Agent 配置新增可选字段：
 
 `tools` 传 `["*"]` 表示该服务的全部有效工具，也可列出真实工具名。保存草稿时校验服务属于当前组织；未启用服务允许保存，运行时跳过。调试 SSE 新增 `tool_call` 与 `tool_result` 事件，现有 `started/delta/result/error` 保持不变。`POST .../agent/chat` 和 `GET .../agent/runs` 的运行对象包含 `tool_calls`，字段为 `agent_tool_calls` 表对应记录；达到 8 轮上限时返回 `AGENT_TOOL_ROUND_LIMIT` / `agent-tool-round-limit-reached`。
 
+### 平台插件运行时
+
+平台插件独立于企业资产中的 Plugin 资产。`platform_plugins` 是逻辑插件，`name` 是组织内的逻辑插件标识，`version` 是发布版本；版本历史保存在 `plugin_versions`，按 `plugin_id + version` 唯一。响应中的 `id` 是平台生成的内部主键 UUID，不是插件身份，开发者不能在 manifest 中声明 `id`。同一组织内重复安装相同 `name` 会返回冲突；新版本必须调用升级接口。`current_version` 指向当前发布版本的字符串。读取需要 `plugin:read`，安装、启停和调用需要 `plugin:manage`。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET /api/v1/plugins` | | 查询平台插件 |
+| `POST /api/v1/plugins` | | 上传 `.ofp` 插件包，请求体为 `multipart/form-data`，字段名为 `package` |
+| `GET /api/v1/plugins/{id}` | | 查询插件详情 |
+| `POST /api/v1/plugins/{id}/start` | | 启动或连接插件 |
+| `POST /api/v1/plugins/{id}/stop` | | 停止插件 |
+| `POST /api/v1/plugins/{id}/enable` | | 启用禁用状态的插件 |
+| `POST /api/v1/plugins/{id}/disable` | | 禁用插件并停止运行时 |
+| `POST /api/v1/plugins/{id}/upgrade` | | 上传新版本 `.ofp` 包，请求体为 `multipart/form-data`，字段名为 `package` |
+| `GET /api/v1/plugins/{id}/versions` | | 查询可回滚版本 |
+| `POST /api/v1/plugins/{id}/rollback` | | 回滚版本，请求体为 `{"version": "1.0.0"}` |
+| `DELETE /api/v1/plugins/{id}` | | 卸载插件及版本历史 |
+| `POST /api/v1/plugins/{id}/invoke` | | 调用插件，请求体为 `{"input": <opaque-json-value>}` |
+| `GET /api/v1/plugins/{id}/status` | | 查询状态并执行健康探测 |
+
+manifest 开发者只声明 `name` 和 `version`；出现顶层 `id` 会被拒绝。`extension_points` 支持 `pre_chat`、`post_chat`、`guardrail`、`route`、`audit`；扩展点声明必须携带对应权限。`ui_extensions` 是结构化声明，类型支持 `page`、`panel`、`form`、`table`、`action`、`menu`，字段包含 `slot`、`title`、`description`、`component`、`props`、`order`；管理台只做内置声明式渲染，不加载插件前端代码。数据面插件调用审计使用 `platform_plugin.extension_invoked`，生命周期分别记录 `platform_plugin.installed`、`upgraded`、`disabled`、`enabled`、`rolled_back`、`uninstalled`。
+
+`ui_extensions` 中用户可见的文案字段支持字符串或 `{"default":"...","zh-CN":"..."}` 对象；管理台按当前语言选择，未匹配时使用 `default`。适用字段包括 `title`、`description`、`props.text`、`props.button_text`、表单 label/placeholder/选项 label、表格列 title、菜单 label，以及表格行中的 localized text 对象。协议值、字段 key、输入负载和运行结果不做自动翻译。
+
+插件包统一使用 `.ofp` 后缀，内部为 zip 归档，必须包含 `plugin.json` 或 `plugin.yaml`。`runtime.type` 支持 `binary` 与 `jar`；`binary` 由平台启动包内可执行文件，`jar` 由平台使用 `java -jar` 启动包内 JAR。平台会为插件分配随机端口并通过 `OMNIFLUX_PLUGIN_PORT` 环境变量传给插件进程，插件需在该端口上提供 gRPC 契约服务。每次成功 Invoke 写入 `platform_plugin.invoked` 审计事件；调用负载保持不透明字节，管理 API 的 JSON 字节使用 base64 编码。
+
 
 ## 用量与审计
 

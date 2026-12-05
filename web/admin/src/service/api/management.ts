@@ -106,6 +106,116 @@ export function fetchDeletePlatformProxy(id: string) {
   });
 }
 
+/** List platform plugins registered for the current organization */
+export function fetchPlatformPlugins() {
+  return request<Api.Management.PlatformPlugin[]>({
+    url: '/plugins'
+  });
+}
+
+/** Install a platform plugin from an .ofp package */
+export function fetchCreatePlatformPlugin(file: File) {
+  const formData = new FormData();
+  formData.append('package', file);
+  return request<Api.Management.PlatformPlugin>({
+    url: '/plugins',
+    method: 'post',
+    data: formData,
+    headers: { 'Content-Type': 'multipart/form-data' }
+  });
+}
+
+/** Get a registered platform plugin and its manifest */
+export function fetchPlatformPlugin(id: string) {
+  return request<Api.Management.PlatformPlugin>({
+    url: `/plugins/${id}`
+  });
+}
+
+/** Start a platform plugin runtime */
+export function fetchStartPlatformPlugin(id: string) {
+  return request<Api.Management.PlatformPlugin>({
+    url: `/plugins/${id}/start`,
+    method: 'post'
+  });
+}
+
+/** Stop a platform plugin runtime */
+export function fetchStopPlatformPlugin(id: string) {
+  return request<Api.Management.PlatformPlugin>({
+    url: `/plugins/${id}/stop`,
+    method: 'post'
+  });
+}
+
+/** Send an opaque JSON payload to a running platform plugin */
+export function fetchInvokePlatformPlugin(id: string, params: Api.Management.PlatformPluginInvokeParams) {
+  return request<Api.Management.PlatformPluginInvokeResponse>({
+    url: `/plugins/${id}/invoke`,
+    method: 'post',
+    data: params
+  });
+}
+
+/** Upgrade a platform plugin package */
+export function fetchUpgradePlatformPlugin(id: string, file: File) {
+  const formData = new FormData();
+  formData.append('package', file);
+  return request<Api.Management.PlatformPlugin>({
+    url: `/plugins/${id}/upgrade`,
+    method: 'post',
+    data: formData,
+    headers: { 'Content-Type': 'multipart/form-data' }
+  });
+}
+
+/** Enable a disabled platform plugin */
+export function fetchEnablePlatformPlugin(id: string) {
+  return request<Api.Management.PlatformPlugin>({
+    url: `/plugins/${id}/enable`,
+    method: 'post'
+  });
+}
+
+/** Disable a platform plugin */
+export function fetchDisablePlatformPlugin(id: string) {
+  return request<Api.Management.PlatformPlugin>({
+    url: `/plugins/${id}/disable`,
+    method: 'post'
+  });
+}
+
+/** Roll a platform plugin back to a stored version */
+export function fetchRollbackPlatformPlugin(id: string, version: string) {
+  return request<Api.Management.PlatformPlugin>({
+    url: `/plugins/${id}/rollback`,
+    method: 'post',
+    data: { version }
+  });
+}
+
+/** List stored versions of a platform plugin */
+export function fetchPlatformPluginVersions(id: string) {
+  return request<Api.Management.PlatformPluginVersion[]>({
+    url: `/plugins/${id}/versions`
+  });
+}
+
+/** Uninstall a platform plugin and its stored versions */
+export function fetchUninstallPlatformPlugin(id: string) {
+  return request<{ status: string }>({
+    url: `/plugins/${id}`,
+    method: 'delete'
+  });
+}
+
+/** Get registration status and probe plugin health */
+export function fetchPlatformPluginStatus(id: string) {
+  return request<Api.Management.PlatformPluginStatusResponse>({
+    url: `/plugins/${id}/status`
+  });
+}
+
 /** Probe connectivity through a platform proxy */
 export function fetchTestPlatformProxy(id: string) {
   return request<{ results: Api.Management.ProxyTargetProbeResult[] }>({

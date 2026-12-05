@@ -1,0 +1,30 @@
+{
+  "name": "python-echo",
+  "version": "1.1.0",
+  "runtime": {
+    "type": "binary",
+    "entrypoint": "main.py",
+    "start_timeout_seconds": 10,
+    "invoke_timeout_seconds": 5
+  },
+  "permissions": [
+    {"name": "guardrail.intercept", "description": "Observe guardrail payloads."},
+    {"name": "route.influence", "description": "Observe route decisions."},
+    {"name": "audit.observe", "description": "Observe plugin audit events."}
+  ],
+  "extension_points": ["guardrail", "route", "audit"],
+  "ui_extensions": [
+    {
+      "type": "action",
+      "slot": "plugin.detail",
+      "title": {"default": "运行 Echo", "zh-CN": "运行 Echo", "en-US": "Run echo"},
+      "description": {"default": "使用声明的 JSON 负载调用插件。", "zh-CN": "使用声明的 JSON 负载调用插件。", "en-US": "Calls the plugin with a declared JSON payload."},
+      "component": "builtin-action",
+      "props": {
+        "button_text": {"default": "运行 Echo", "zh-CN": "运行 Echo", "en-US": "Run echo"},
+        "input": {"text": "plugin demo"}
+      },
+      "order": 10
+    }
+  ]
+}

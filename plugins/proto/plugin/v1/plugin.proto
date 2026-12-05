@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package omniflux.plugin.v1;
+
+option go_package = "github.com/inwinter04/omniflux/internal/plugin";
+
+// PluginService 是插件进程必须实现的稳定契约。
+service PluginService {
+  rpc GetInfo(PluginInfoRequest) returns (PluginInfoResponse) {}
+  rpc Health(HealthRequest) returns (HealthResponse) {}
+  rpc Invoke(InvokeRequest) returns (InvokeResponse) {}
+  rpc Shutdown(ShutdownRequest) returns (ShutdownResponse) {}
+}
+
+message PluginInfoRequest {}
+
+message PluginInfoResponse {
+  string name = 1;
+  string version = 2;
+  string runtime = 3;
+  repeated string capabilities = 4;
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  string status = 1;
+}
+
+// 第一阶段的调用负载保持为不透明字节，由插件自行约定 JSON 或二进制格式。
+message InvokeRequest {
+  bytes input = 1;
+}
+
+message InvokeResponse {
+  bytes output = 1;
+}
+
+message ShutdownRequest {}
+
+message ShutdownResponse {
+  bool accepted = 1;
+}

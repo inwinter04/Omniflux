@@ -404,6 +404,18 @@ export const generatedRoutes: GeneratedRoute[] = [
     },
     children: [
       {
+        name: 'system_plugins',
+        path: '/system/plugins',
+        component: 'view.system_plugins',
+        meta: {
+          title: 'system_plugins',
+          i18nKey: 'route.system_plugins',
+          order: 3,
+          icon: 'mdi:puzzle-outline',
+          roles: ['platform_admin']
+        }
+      },
+      {
         name: 'system_proxies',
         path: '/system/proxies',
         component: 'view.system_proxies',

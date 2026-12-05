@@ -7,6 +7,7 @@ export const ROUTE_PERMISSION_MAP: Partial<Record<RouteKey, string | string[]>> 
   organization_departments: 'org:read',
   organization_projects: 'org:read',
   organization_applications: 'org:read',
+  system_plugins: 'plugin:read',
   access_users: 'user:read',
   'access_permission-groups': 'permission_group:read',
   'access_api-keys': 'api_key:read',

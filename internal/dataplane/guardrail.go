@@ -101,6 +101,16 @@ func (d Deps) serveGuarded(w http.ResponseWriter, r *http.Request, next http.Han
 		if decision.Flagged {
 			d.logGuardrailEvent("guardrail request flagged", keyCtx, nil, guardrail.CheckPromptInjection, guardrail.StageInput)
 		}
+		reason, blocked := d.invokeExtensionPoint(r.Context(), keyCtx.OrganizationID, "guardrail", map[string]any{
+			"stage":      guardrail.StageInput,
+			"request_id": requestIDFromContext(r.Context()).String(),
+			"request":    value,
+		})
+		if blocked {
+			writeProtocolError(w, r, http.StatusForbidden, "guardrail_plugin_blocked", "Request blocked by a guardrail plugin.",
+				apiErrorOptions{Reason: "guardrail_plugin_blocked", Params: map[string]any{"stage": guardrail.StageInput, "reason": reason}})
+			return
+		}
 		if decision.Redacted {
 			// value 的所有类型都来自 JSON 解码，重新编码一定能产生合法 JSON。
 			encoded, _ := json.Marshal(value)
@@ -142,8 +152,19 @@ func (d Deps) serveGuarded(w http.ResponseWriter, r *http.Request, next http.Han
 			}
 			parts = append(parts, collectGuardrailText(value))
 		}
-		if hit := engine.InspectOutput(strings.Join(parts, "\n")); hit != nil {
+		outputText := strings.Join(parts, "\n")
+		if hit := engine.InspectOutput(outputText); hit != nil {
 			d.writeGuardrailBlockedResponse(w, r, keyCtx, hit)
+			return
+		}
+		reason, blocked := d.invokeExtensionPoint(r.Context(), keyCtx.OrganizationID, "guardrail", map[string]any{
+			"stage":      guardrail.StageOutput,
+			"request_id": requestIDFromContext(r.Context()).String(),
+			"text":       outputText,
+		})
+		if blocked {
+			writeProtocolError(w, r, http.StatusForbidden, "guardrail_plugin_blocked", "Response blocked by a guardrail plugin.",
+				apiErrorOptions{Reason: "guardrail_plugin_blocked", Params: map[string]any{"stage": guardrail.StageOutput, "reason": reason}})
 			return
 		}
 	case strings.Contains(contentType, "json"):
@@ -152,8 +173,19 @@ func (d Deps) serveGuarded(w http.ResponseWriter, r *http.Request, next http.Han
 			held.release()
 			return
 		}
-		if hit := engine.InspectOutput(collectGuardrailText(value)); hit != nil {
+		outputText := collectGuardrailText(value)
+		if hit := engine.InspectOutput(outputText); hit != nil {
 			d.writeGuardrailBlockedResponse(w, r, keyCtx, hit)
+			return
+		}
+		reason, blocked := d.invokeExtensionPoint(r.Context(), keyCtx.OrganizationID, "guardrail", map[string]any{
+			"stage":      guardrail.StageOutput,
+			"request_id": requestIDFromContext(r.Context()).String(),
+			"text":       outputText,
+		})
+		if blocked {
+			writeProtocolError(w, r, http.StatusForbidden, "guardrail_plugin_blocked", "Response blocked by a guardrail plugin.",
+				apiErrorOptions{Reason: "guardrail_plugin_blocked", Params: map[string]any{"stage": guardrail.StageOutput, "reason": reason}})
 			return
 		}
 	}

@@ -358,6 +358,32 @@ Agent specs accept an optional field:
 
 Use `["*"]` for every effective tool on a server or list real tool names. Draft saves validate that the server belongs to the organization. Disabled servers can be saved but are skipped at runtime. Debug SSE adds `tool_call` and `tool_result` while preserving `started`, `delta`, `result`, and `error`. Agent chat responses and run-history items include `tool_calls` records matching the `agent_tool_calls` table. The 8-round limit returns `AGENT_TOOL_ROUND_LIMIT` / `agent-tool-round-limit-reached`.
 
+### Platform plugin runtime
+
+Platform plugins are separate from Plugin assets in enterprise assets. `platform_plugins` represents one logical plugin. `name` is the logical identity within an organization, while `version` is a release version; version history is stored in `plugin_versions` and is unique by `plugin_id + version`. The returned `id` is a platform-generated internal primary key UUID, not plugin identity, and developers must not declare `id` in a manifest. Installing the same `name` again conflicts; use upgrade for a new release. `current_version` stores the current release string. Reads require `plugin:read`; installation, lifecycle changes, and invocation require `plugin:manage`.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET /api/v1/plugins` | | List platform plugins |
+| `POST /api/v1/plugins` | | Upload an `.ofp` plugin package; the body is `multipart/form-data` with a `package` field |
+| `GET /api/v1/plugins/{id}` | | Get a platform plugin |
+| `POST /api/v1/plugins/{id}/start` | | Start or connect a plugin |
+| `POST /api/v1/plugins/{id}/stop` | | Stop a plugin |
+| `POST /api/v1/plugins/{id}/enable` | | Enable a disabled plugin |
+| `POST /api/v1/plugins/{id}/disable` | | Disable a plugin and stop its runtime |
+| `POST /api/v1/plugins/{id}/upgrade` | | Upload a new `.ofp` version; the body is `multipart/form-data` with a `package` field |
+| `GET /api/v1/plugins/{id}/versions` | | List versions available for rollback |
+| `POST /api/v1/plugins/{id}/rollback` | | Roll back; the body is `{"version": "1.0.0"}` |
+| `DELETE /api/v1/plugins/{id}` | | Uninstall a plugin and its version history |
+| `POST /api/v1/plugins/{id}/invoke` | | Invoke a plugin; the body is `{"input": <opaque-json-value>}` |
+| `GET /api/v1/plugins/{id}/status` | | Return status and probe health |
+
+Developers declare only `name` and `version` in a manifest; a top-level `id` is rejected. `extension_points` accept `pre_chat`, `post_chat`, `guardrail`, `route`, and `audit`; each declaration requires its mapped permission. `ui_extensions` are structured declarations using the `page`, `panel`, `form`, `table`, `action`, and `menu` types with `slot`, `title`, `description`, `component`, `props`, and `order`. The admin console renders these declarations with built-in templates only and never loads plugin frontend code. Extension calls write `platform_plugin.extension_invoked`; lifecycle actions write `platform_plugin.installed`, `upgraded`, `disabled`, `enabled`, `rolled_back`, and `uninstalled`.
+
+User-visible text fields in `ui_extensions` accept either a string or a `{"default":"...","zh-CN":"..."}` object. The admin console selects the current locale and falls back to `default`. This covers `title`, `description`, `props.text`, `props.button_text`, form labels, placeholders, option labels, table column titles, menu labels, and localized text objects in table rows. Protocol values, field keys, input payloads, and invocation results are never translated automatically.
+
+Plugin packages use the unified `.ofp` extension. The package is a zip archive and must contain `plugin.json` or `plugin.yaml`. `runtime.type` accepts `binary` and `jar`: the host starts the packaged executable for `binary`, and runs the packaged JAR with `java -jar` for `jar`. The host assigns a random port and passes it to the plugin process through `OMNIFLUX_PLUGIN_PORT`; the plugin must serve the contract gRPC service on that port. Every successful invocation writes a `platform_plugin.invoked` audit event. Invocation payloads remain opaque bytes, and JSON byte fields in the admin API use base64 encoding.
+
 
 ## Usage and Audit
 

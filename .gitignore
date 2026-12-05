@@ -16,6 +16,10 @@ coverage.*
 
 # Node and frontend dependencies
 node_modules/
+
+# Python bytecode
+__pycache__/
+*.pyc
 /docs/.vitepress/cache/
 /docs/.vitepress/dist/
 npm-debug.log*
