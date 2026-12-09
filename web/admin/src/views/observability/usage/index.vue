@@ -16,7 +16,7 @@ import {
   fetchUsageSummary,
   fetchUsageTrend
 } from '@/service/api';
-import { $t } from '@/locales';
+import { $t, getLocale } from '@/locales';
 import { useAppStore } from '@/store/modules/app';
 import { useEcharts } from '@/hooks/common/echarts';
 import { usePermission } from '@/hooks/common/permission';
@@ -164,7 +164,7 @@ const protocolFilterOptions = computed(() => [
 ]);
 
 function formatNumber(value: number) {
-  return value.toLocaleString();
+  return value.toLocaleString(getLocale());
 }
 
 function formatCost(value: string, currency = 'USD') {
