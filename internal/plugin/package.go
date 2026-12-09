@@ -53,7 +53,7 @@ func ExtractPackage(data []byte, dest string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("open plugin file %q: %w", file.Name, err)
 		}
-		err = writeFile(target, rc)
+		err = writeFile(target, rc, file.Mode().Perm())
 		rc.Close()
 		if err != nil {
 			return "", err
@@ -93,8 +93,8 @@ func safeJoin(base, name string) (string, error) {
 	return target, nil
 }
 
-func writeFile(target string, reader io.Reader) error {
-	file, err := os.Create(target)
+func writeFile(target string, reader io.Reader, mode os.FileMode) error {
+	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
 		return fmt.Errorf("create plugin file %q: %w", target, err)
 	}

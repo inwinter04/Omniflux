@@ -731,6 +731,7 @@ func (d Deps) handleNonStreamChain(r *http.Request, w http.ResponseWriter, reque
 		if observer != nil {
 			observer.onComplete("failed", DebugResult{TotalMS: int(time.Since(start).Milliseconds())}, errors.New(errorMessageOf(bifrostErr)))
 		}
+		cacheState.markBypass(w)
 		writeBifrostError(w, bifrostErr)
 		return
 	}

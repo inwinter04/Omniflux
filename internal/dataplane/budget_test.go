@@ -363,15 +363,24 @@ func TestBudgetConcurrentOperationsAvoidDeadlock(t *testing.T) {
 
 	windowCount := 4
 	windowIDs := make([]uuid.UUID, windowCount)
+	scopes := []struct {
+		scopeType string
+		scopeID   uuid.UUID
+	}{
+		{scopeType: "organization", scopeID: f.organizationID},
+		{scopeType: "project", scopeID: f.projectID},
+		{scopeType: "application", scopeID: f.applicationID},
+		{scopeType: "api_key", scopeID: keyID},
+	}
 	for i := range windowIDs {
-		start := time.Now().Add(time.Duration(i) * time.Second)
-		end := start.Add(2 * time.Hour)
+		start := time.Now().Add(-3 * time.Hour)
+		end := start.Add(6 * time.Hour)
 		if err := f.pool.QueryRow(ctx, `
 			INSERT INTO budget_windows(organization_id, scope_type, scope_id, window_start, window_end,
 				limit_amount, spent_amount, reserved_amount, currency)
-			VALUES ($1,'api_key',$2,$3,$4,0.01000000,0,0,'USD')
+			VALUES ($1,$2,$3,$4,$5,0.01000000,0,0,'USD')
 			RETURNING id
-		`, f.organizationID, keyID, start, end).Scan(&windowIDs[i]); err != nil {
+		`, f.organizationID, scopes[i].scopeType, scopes[i].scopeID, start, end).Scan(&windowIDs[i]); err != nil {
 			t.Fatalf("insert budget window %d: %v", i, err)
 		}
 	}
@@ -472,6 +481,7 @@ func TestBudgetConcurrentOperationsAvoidDeadlock(t *testing.T) {
 	}
 
 	// 全部窗口最终不保留预占;重复结算由 reservation 唯一约束兜底,不能二次扣费。
+	// 四个窗口覆盖互不重复的预算层级，每个已结算请求会在每层窗口各记录一次费用。
 	var reservedTotal string
 	if err := f.pool.QueryRow(ctx, `
 		SELECT COALESCE(sum(reserved_amount), 0)::text
@@ -506,7 +516,7 @@ func TestBudgetConcurrentOperationsAvoidDeadlock(t *testing.T) {
 	if _, err := fmt.Sscanf(spentAfter, "%f", &spentValue); err != nil {
 		t.Fatal(err)
 	}
-	if spentValue < 0 || spentValue > 8*0.000001 {
-		t.Fatalf("final spent = %s, outside one-charge-per-settled-request bound", spentAfter)
+	if spentValue < 0 || spentValue > float64(groups/2*windowCount)*0.000001 {
+		t.Fatalf("final spent = %s, outside one-charge-per-settled-window bound", spentAfter)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/google/uuid"
@@ -19,11 +20,18 @@ import (
 	"github.com/inwinter04/omniflux/internal/plugin"
 )
 
+func goEchoBinaryName() string {
+	if runtime.GOOS == "windows" {
+		return "go-echo.exe"
+	}
+	return "go-echo"
+}
+
 func TestIntegrationPlatformPlugins(t *testing.T) {
 	env := setupIntegration(t)
 	admin := sessionClient(t, "it-admin@test.local", "it-admin-password-123456")
 
-	binaryName := "go-echo.exe"
+	binaryName := goEchoBinaryName()
 	binary := filepath.Join(t.TempDir(), binaryName)
 	build := exec.Command("go", "build", "-o", binary, "../../plugins/examples/go-echo")
 	if output, err := build.CombinedOutput(); err != nil {
@@ -147,7 +155,9 @@ func createOfpPackage(t *testing.T, manifest map[string]any, binaryName, binaryP
 	if _, err := manifestFile.Write(manifestData); err != nil {
 		t.Fatal(err)
 	}
-	binaryFile, err := writer.Create(binaryName)
+	binaryHeader := &zip.FileHeader{Name: binaryName, Method: zip.Deflate}
+	binaryHeader.SetMode(0o755)
+	binaryFile, err := writer.CreateHeader(binaryHeader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +214,7 @@ func TestIntegrationPlatformPluginExtensionLifecycle(t *testing.T) {
 	env := setupIntegration(t)
 	admin := sessionClient(t, "it-admin@test.local", "it-admin-password-123456")
 
-	binaryName := "go-echo.exe"
+	binaryName := goEchoBinaryName()
 	binary := filepath.Join(t.TempDir(), binaryName)
 	build := exec.Command("go", "build", "-o", binary, "../../plugins/examples/go-echo")
 	if output, err := build.CombinedOutput(); err != nil {

@@ -50,7 +50,9 @@ func TestGoEchoOfpPackage(t *testing.T) {
 	if _, err := manifestFile.Write(manifestData); err != nil {
 		t.Fatal(err)
 	}
-	binaryFile, err := zipWriter.Create(binaryName)
+	binaryHeader := &zip.FileHeader{Name: binaryName, Method: zip.Deflate}
+	binaryHeader.SetMode(0o755)
+	binaryFile, err := zipWriter.CreateHeader(binaryHeader)
 	if err != nil {
 		t.Fatal(err)
 	}
