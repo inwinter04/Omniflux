@@ -4,7 +4,8 @@ const local: App.I18n.Schema = {
     updateTitle: 'System Version Update Notification',
     updateContent: 'A new version of the system has been detected. Do you want to refresh the page immediately?',
     updateConfirm: 'Refresh immediately',
-    updateCancel: 'Later'
+    updateCancel: 'Later',
+    enterpriseAiControlPlane: 'Omniflux · Enterprise AI Control Plane'
   },
   common: {
     action: 'Action',
@@ -733,6 +734,7 @@ const local: App.I18n.Schema = {
     'this-session-always-uses-this': 'This session always uses this version. Later publications do not affect it.',
     'generating-response': 'Generating response',
     'output-3ydow': '· Output',
+    'milliseconds-unit': 'ms',
     'fill-in-variables-and-send': 'Fill in variables and send the first message',
     'enter-a-message-and-press': 'Enter a message and press Ctrl + Enter to send',
     'markdown-is-supported': 'Markdown is supported',
@@ -2088,6 +2090,7 @@ const local: App.I18n.Schema = {
     'rule-capabilities': 'Required Capabilities',
     'rule-keywords': 'Keywords',
     'rule-metadata': 'Metadata Match',
+    'rule-metadata-editor-placeholder': 'Example: tier=vip|enterprise, env=prod',
     'rule-target-strategy': 'Override Strategy',
     'rule-target-tags': 'Filter Candidate Tags',
     'policy-tab-basic': 'Basic & Weights',
@@ -2115,6 +2118,7 @@ const local: App.I18n.Schema = {
     'sim-input-tokens': 'Est. Input Tokens',
     'sim-output-tokens': 'Est. Output Tokens',
     'sim-keyword-placeholder': 'Sample prompt text for keyword rule testing',
+    'sim-metadata-placeholder': 'Example: tier=vip, env=prod',
     'sim-failed-candidates': 'Simulate Failures',
     'run-simulation': 'Run Dry-Run',
     'sim-effective-strategy': 'Effective Strategy',

@@ -499,7 +499,7 @@ async function handleSave() {
                   <NFormItemGi :label="$t('business.rule-metadata')" :show-feedback="false">
                     <NInput
                       :value="metadataTextOf(rule)"
-                      placeholder="tier=vip|enterprise, env=prod"
+                      :placeholder="$t('business.rule-metadata-editor-placeholder')"
                       @update:value="val => setMetadataFromText(rule, val)"
                     />
                   </NFormItemGi>

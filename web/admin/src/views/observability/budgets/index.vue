@@ -24,7 +24,7 @@ import {
   fetchUpdateBudget
 } from '@/service/api';
 import { formatTime } from '@/utils/admin-status';
-import { $t } from '@/locales';
+import { $t, getLocale } from '@/locales';
 import { usePermission } from '@/hooks/common/permission';
 
 defineOptions({ name: 'ObservabilityBudgets' });
@@ -172,7 +172,7 @@ function windowDotClass(row: Api.Management.Budget) {
 const currencySymbols: Record<string, string> = { USD: '$', CNY: '¥', EUR: '€', GBP: '£', JPY: '¥' };
 function currencySymbol(currency: string) { return currencySymbols[currency] ?? `${currency} `; }
 function compactNumber(value: number, maximumFractionDigits: number) {
-  return new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits }).format(value);
+  return new Intl.NumberFormat(getLocale(), { minimumFractionDigits: 2, maximumFractionDigits }).format(value);
 }
 function formatSmartCurrency(raw: string | number, currency: string) {
   const value = Number(raw);
@@ -181,7 +181,7 @@ function formatSmartCurrency(raw: string | number, currency: string) {
   if (value === 0) return `${symbol}0.00`;
   const abs = Math.abs(value);
   if (abs < 0.01) {
-    const formatted = new Intl.NumberFormat('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 8 }).format(value);
+    const formatted = new Intl.NumberFormat(getLocale(), { minimumFractionDigits: 0, maximumFractionDigits: 8 }).format(value);
     return `${symbol}${formatted}`;
   }
   const fourth = Number(value.toFixed(4).split('.')[1] ?? '0');

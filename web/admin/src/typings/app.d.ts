@@ -317,6 +317,7 @@ declare namespace App {
         updateContent: string;
         updateConfirm: string;
         updateCancel: string;
+        enterpriseAiControlPlane: string;
       };
       common: {
         action: string;

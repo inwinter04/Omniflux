@@ -542,6 +542,8 @@ export const zhCNBackendErrors: Record<string, string> = {
   'cannot-delete-current-organization': '不能删除当前登录组织',
   'organization-still-has-resources': '组织仍有资源，请先清理后再删除',
   'failed-to-delete-the-organization': '删除组织失败',
+  'agent-tool-round-limit-reached': 'Agent 的 MCP 工具调用最多执行 8 轮',
+  'provider-models-rejected': '上游模型列表请求被拒绝（HTTP {status_code}）',
   'unsupported_operation': '不支持的操作',
   'upstream_file_content_unsupported': '上游不支持当前文件内容'
 };
@@ -1108,6 +1110,8 @@ export const enUSBackendErrors: Record<string, string> = {
   'cannot-delete-current-organization': 'You cannot delete the organization you are currently signed in to',
   'organization-still-has-resources': 'The organization still has resources; remove them before deleting it',
   'failed-to-delete-the-organization': 'Failed to delete the organization',
+  'agent-tool-round-limit-reached': 'The agent can execute at most 8 rounds of MCP tool calls',
+  'provider-models-rejected': 'The upstream model-list request was rejected (HTTP {status_code})',
   'unsupported_operation': 'The operation is not supported',
   'upstream_file_content_unsupported': 'The upstream provider does not support this file content'
 };

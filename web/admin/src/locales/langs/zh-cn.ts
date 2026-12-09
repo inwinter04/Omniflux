@@ -4,7 +4,8 @@ const local: App.I18n.Schema = {
     updateTitle: '系统版本更新通知',
     updateContent: '检测到系统有新版本发布，是否立即刷新页面？',
     updateConfirm: '立即刷新',
-    updateCancel: '稍后再说'
+    updateCancel: '稍后再说',
+    enterpriseAiControlPlane: 'Omniflux · 企业级 AI 控制面'
   },
   common: {
     action: '操作',
@@ -721,6 +722,7 @@ const local: App.I18n.Schema = {
     'this-session-always-uses-this': '当前对话固定使用此版本，后续发布不会影响这里',
     'generating-response': '正在生成回复',
     'output-3ydow': '· 输出',
+    'milliseconds-unit': '毫秒',
     'fill-in-variables-and-send': '填写变量并发送第一条消息',
     'enter-a-message-and-press': '输入消息内容，按 Ctrl + Enter 发送',
     'markdown-is-supported': '支持 Markdown 格式',
@@ -2050,6 +2052,7 @@ const local: App.I18n.Schema = {
     'rule-capabilities': '所需模型能力',
     'rule-keywords': '关键词匹配',
     'rule-metadata': '元数据匹配',
+    'rule-metadata-editor-placeholder': '示例：tier=vip|enterprise, env=prod',
     'rule-target-strategy': '覆盖调度策略',
     'rule-target-tags': '筛选候选标签',
     'policy-tab-basic': '基础与权重',
@@ -2077,6 +2080,7 @@ const local: App.I18n.Schema = {
     'sim-input-tokens': '预估输入 Tokens',
     'sim-output-tokens': '预估输出 Tokens',
     'sim-keyword-placeholder': '输入用于测试规则匹配的关键词文本',
+    'sim-metadata-placeholder': '示例：tier=vip, env=prod',
     'sim-failed-candidates': '模拟上游失败候选',
     'run-simulation': '运行仿真（零费用）',
     'sim-effective-strategy': '生效调度策略',

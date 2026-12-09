@@ -264,7 +264,7 @@ async function handleRunSimulate() {
         <NInput v-model:value="form.keyword_text" :placeholder="$t('business.sim-keyword-placeholder')" />
       </NFormItemGi>
       <NFormItemGi :label="$t('business.rule-metadata')" :show-feedback="false">
-        <NInput v-model:value="form.metadata_text" placeholder="tier=vip, env=prod" />
+        <NInput v-model:value="form.metadata_text" :placeholder="$t('business.sim-metadata-placeholder')" />
       </NFormItemGi>
       <NFormItemGi :label="$t('business.sim-failed-candidates')" :show-feedback="false">
         <NSelect v-model:value="form.simulate_failed_candidate_ids" :options="candidateFailOptions" multiple clearable />

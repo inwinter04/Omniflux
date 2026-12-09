@@ -13,7 +13,7 @@ import {
   fetchDeleteAgentSession,
   streamAgentChat
 } from '@/service/api';
-import { $t } from '@/locales';
+import { $t, getLocale } from '@/locales';
 import MarkdownPreview from '../../prompt-templates/modules/markdown-preview.vue';
 
 const props = defineProps<{
@@ -382,7 +382,7 @@ function formatChatTime(value: string) {
   const sameDay =
     date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
   return new Intl.DateTimeFormat(
-    'zh-CN',
+    getLocale(),
     sameDay
       ? { hour: '2-digit', minute: '2-digit', hour12: false }
       : {
@@ -589,7 +589,8 @@ function formatChatTime(value: string) {
                             {{ runMap.get(message.run_id)?.input_tokens }}
                             {{ $t('business.output-3ydow') }}
                             {{ runMap.get(message.run_id)?.output_tokens }} ·
-                            {{ runMap.get(message.run_id)?.total_ms }} ms
+                            {{ runMap.get(message.run_id)?.total_ms }}
+                            {{ $t('business.milliseconds-unit') }}
                           </NText>
                         </div>
                       </div>
