@@ -623,8 +623,10 @@ func TestMultiInstanceReplicaConsistency(t *testing.T) {
 					break
 				}
 			}
-			breaker.ReleaseHalfOpen(context.WithoutCancel(ctx), breakerID.String())
+			// 先减本地计数再归还 Redis 名额：名额一旦归还，其他副本可立即拿到，
+			// 若此时本地计数还没减，就会把已归还的探测和新探测重复计入。
 			inflight.Add(-1)
+			breaker.ReleaseHalfOpen(context.WithoutCancel(ctx), breakerID.String())
 		}()
 	}
 	acquireWg.Wait()
