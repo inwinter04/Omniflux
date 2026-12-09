@@ -25,25 +25,32 @@ func (d Deps) invokeExtensionPoint(ctx context.Context, organizationID uuid.UUID
 }
 
 type postChatResponseWriter struct {
-	target http.ResponseWriter
-	header http.Header
-	status int
-	bytes  int64
+	target      http.ResponseWriter
+	header      http.Header
+	status      int
+	bytes       int64
+	wroteHeader bool
 }
 
 func newPostChatResponseWriter(target http.ResponseWriter) *postChatResponseWriter {
-	return &postChatResponseWriter{target: target, header: make(http.Header)}
+	return &postChatResponseWriter{target: target, header: target.Header()}
 }
 
 func (w *postChatResponseWriter) Header() http.Header { return w.header }
 
 func (w *postChatResponseWriter) WriteHeader(status int) {
-	if w.status == 0 {
-		w.status = status
+	if w.wroteHeader {
+		return
 	}
+	w.status = status
+	w.wroteHeader = true
+	w.target.WriteHeader(status)
 }
 
 func (w *postChatResponseWriter) Write(data []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
 	w.bytes += int64(len(data))
 	return w.target.Write(data)
 }
