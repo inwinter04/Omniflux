@@ -495,6 +495,7 @@ onMounted(async () => {
         <NButton size="tiny" quaternary type="primary" @click="budgetFilter = 'all'">{{ $t('business.budget-view-all') }}</NButton>
       </div>
       <NDataTable
+        class="budget-table"
         :columns="columns"
         :data="filteredBudgets"
         :loading="loading"
@@ -600,4 +601,16 @@ onMounted(async () => {
 
   </div>
 </template>
-<style scoped></style>
+<style scoped>
+/* 窄视口取消操作列吸附，让预算列完整横向滚动；宽视口保持原布局。 */
+@media (max-width: 1023px) {
+  .budget-table :deep(.n-data-table-th--fixed-right),
+  .budget-table :deep(.n-data-table-td--fixed-right) {
+    position: static !important;
+  }
+
+  .budget-table :deep(.n-data-table-table) {
+    min-width: 1080px !important;
+  }
+}
+</style>

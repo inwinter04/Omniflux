@@ -420,7 +420,11 @@ onMounted(() => {
       </NGi>
     </NGrid>
 
-    <NCard :title="$t('route.model-management_route-policies')" :bordered="false" class="card-wrapper">
+    <NCard
+      :title="$t('route.model-management_route-policies')"
+      :bordered="false"
+      class="card-wrapper route-policies-card"
+    >
       <template #header-extra>
         <NSpace wrap>
           <NInput
@@ -492,3 +496,26 @@ onMounted(() => {
     <PolicyDetailDrawer v-model:show="detailShow" :policy="detailPolicy" />
   </div>
 </template>
+
+<style scoped>
+.route-policies-card :deep(.n-card-header) {
+  row-gap: 8px;
+}
+
+/* 窄视口下筛选区先换行，避免标题被挤压成竖排文字。 */
+@media (max-width: 1023px) {
+  .route-policies-card :deep(.n-card-header) {
+    flex-wrap: wrap;
+  }
+
+  .route-policies-card :deep(.n-card-header__main) {
+    flex: 0 0 auto;
+    min-width: max-content;
+  }
+
+  .route-policies-card :deep(.n-card-header__extra) {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+  }
+}
+</style>

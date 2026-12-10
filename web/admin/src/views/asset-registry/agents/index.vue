@@ -266,6 +266,7 @@ async function archiveAsset() {
         </NSpace>
       </template>
       <NDataTable
+        class="agents-table"
         :columns="columns"
         :data="list"
         :loading="loading"
@@ -296,3 +297,12 @@ async function archiveAsset() {
     </NModal>
   </div>
 </template>
+
+<style scoped>
+/* 窄视口用固定表格布局保住 Version 等列宽；宽视口沿用原有自动布局。 */
+@media (max-width: 1023px) {
+  .agents-table :deep(.n-data-table-table) {
+    table-layout: fixed !important;
+  }
+}
+</style>

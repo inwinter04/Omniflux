@@ -292,6 +292,7 @@ function removeServer(server: Api.Management.MCPServer) {
     {{ checkError }}
   </NAlert>
   <NDataTable
+    class="tools-table"
     :columns="columns"
     :data="list"
     :loading="loading"
@@ -329,3 +330,22 @@ function removeServer(server: Api.Management.MCPServer) {
     </NSpace>
   </NModal>
 </template>
+
+<style scoped>
+/* 窄视口加宽 URL 和操作列后横向滚动；宽视口保持原有列宽和自动布局。 */
+@media (max-width: 1023px) {
+  .tools-table :deep(.n-data-table-table) {
+    table-layout: fixed !important;
+  }
+
+  .tools-table :deep(.n-data-table-table col:nth-child(3)) {
+    width: 360px !important;
+    min-width: 360px !important;
+  }
+
+  .tools-table :deep(.n-data-table-table col:nth-child(9)) {
+    width: 280px !important;
+    min-width: 280px !important;
+  }
+}
+</style>

@@ -2090,7 +2090,7 @@ const local: App.I18n.Schema = {
     'rule-capabilities': 'Required Capabilities',
     'rule-keywords': 'Keywords',
     'rule-metadata': 'Metadata Match',
-    'rule-metadata-editor-placeholder': 'Example: tier=vip|enterprise, env=prod',
+    'rule-metadata-editor-placeholder': "Example: tier=vip{'|'}enterprise, env=prod",
     'rule-target-strategy': 'Override Strategy',
     'rule-target-tags': 'Filter Candidate Tags',
     'policy-tab-basic': 'Basic & Weights',

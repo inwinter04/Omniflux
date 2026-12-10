@@ -9,12 +9,12 @@ import (
 func buildMessage(settings Settings, message Message) []byte {
 	from := settings.FromAddress
 	if settings.FromName != "" {
-		from = mime.QEncoding.Encode("phrase", settings.FromName) + " <" + settings.FromAddress + ">"
+		from = mime.QEncoding.Encode("UTF-8", settings.FromName) + " <" + settings.FromAddress + ">"
 	}
 	headers := []string{
 		"From: " + from,
 		"To: " + message.To,
-		"Subject: " + mime.QEncoding.Encode("subject", message.Subject),
+		"Subject: " + mime.QEncoding.Encode("UTF-8", message.Subject),
 		"Date: " + time.Now().Format(time.RFC1123Z),
 		"MIME-Version: 1.0",
 		`Content-Type: multipart/alternative; boundary="omniflux-email"`,

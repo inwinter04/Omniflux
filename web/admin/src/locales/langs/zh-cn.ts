@@ -2052,7 +2052,7 @@ const local: App.I18n.Schema = {
     'rule-capabilities': '所需模型能力',
     'rule-keywords': '关键词匹配',
     'rule-metadata': '元数据匹配',
-    'rule-metadata-editor-placeholder': '示例：tier=vip|enterprise, env=prod',
+    'rule-metadata-editor-placeholder': "示例：tier=vip{'|'}enterprise, env=prod",
     'rule-target-strategy': '覆盖调度策略',
     'rule-target-tags': '筛选候选标签',
     'policy-tab-basic': '基础与权重',

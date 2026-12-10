@@ -182,7 +182,8 @@ function renderStatusCell(row: Api.Management.ApiKey) {
 function renderLastUsedCell(row: Api.Management.ApiKey) {
   const usedText = row.last_used_at ? formatTime(row.last_used_at) : $t('business.never-used');
   return h(NTooltip, null, {
-    trigger: () => h('div', { class: 'truncate text-13px text-#1f2937 dark:text-#e5e7eb' }, usedText),
+    trigger: () =>
+      h('div', { class: 'api-key-last-used truncate text-13px text-#1f2937 dark:text-#e5e7eb' }, usedText),
     default: () => usedText
   });
 }
@@ -713,4 +714,14 @@ onMounted(async () => {
   </div>
 </template>
 
-<style scoped></style>
+<style>
+/* 窄视口保留固定列宽，同时让长时间值换行，不用省略号吞掉关键时间。 */
+@media (max-width: 1023px) {
+  .api-key-last-used {
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    overflow-wrap: anywhere;
+  }
+}
+</style>
